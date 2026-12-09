@@ -31,6 +31,21 @@ const RELIEF_MAX_UNITS = 1.0;
  *  normalised to this instead of multiplying everything by one global constant. */
 const DEPTH_SPREAD_TARGET = 0.8;
 
+/** Measurement multiplier on the whole stack's depth separation: `?depthspread=N`. The shipped capture
+ *  is the only oracle for how far apart the layers sit, and at an oblique yaw the separation decides
+ *  how much background shows between cards, so it has to be sweepable rather than guessed. Swept at
+ *  0.5 / 1 / 2 at the fitted 20 degree lens, mask IoU 0/40/64:
+ *    0.5  86.2 / 77.2 / 66.1
+ *    1.0  86.2 / 81.3 / 70.0   <- default
+ *    2.0  84.4 / 81.6 / 61.8
+ *  1.0 wins on the mean and is the only setting that holds the oblique yaw, so the normalised spread
+ *  stays as it was and this flag exists for measurement only. */
+function depthSpreadBoost(): number {
+  const m = typeof location !== 'undefined' ? /[?&]depthspread=([\d.]+)/.exec(location.search) : null;
+  const v = m ? Number(m[1]) : 1;
+  return Number.isFinite(v) && v >= 0 && v <= 8 ? v : 1;
+}
+
 type SpriteLike = FrameDraw['sprites'][number];
 
 interface CellBox {
@@ -576,7 +591,7 @@ export function rebuildSprites(
     const cardQ = options.displace ? sprite.quat3d : sprite.quat;
     const cx = options.displace ? sprite.centerX3d : sprite.centerX;
     const cy = options.displace ? sprite.centerY3d : sprite.centerY;
-    const cz = sprite.depth * state.depthScale * state.depthAutoScale + (options.displace ? sprite.offsetZ3d : 0);
+    const cz = sprite.depth * state.depthScale * state.depthAutoScale * depthSpreadBoost() + (options.displace ? sprite.offsetZ3d : 0);
     // Rig depth runs towards the viewer (core +Z) and the viewport world is Z up, so depth is
     // negative Y: `rigToWorld` is the one conversion between the two.
     entry.mesh.position.copy(rigToWorld(cx, cy, cz));
