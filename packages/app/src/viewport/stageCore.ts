@@ -709,7 +709,10 @@ export function createStage(host: HTMLDivElement): StageState {
       // work, and measured at one pixel per art pixel its dark-pixel count is 11651 against 11670 for
       // ours with the ring off, versus 13882 with it on. `?outline=1` forces it back for comparison.
       outlineOn: { value: /[?&]outline=1/.test(typeof location !== 'undefined' ? location.search : '') ? 1 : 0 },
-      grade: { value: new THREE.Vector3(0.94, 0.98, 1.0) },
+      // Grade fitted to the shipped 3D capture at one pixel per art pixel: on flat art pixels the
+      // shipped render sits within a few units of ours, and the measured signed delta (dR +0.6, dG
+      // +5.9, dB -2.7, tone ~200) is cancelled here by scaling those channels.
+      grade: { value: new THREE.Vector3(0.937, 0.951, 1.014) },
       gradeLift: { value: new THREE.Vector3(3 / 255, 5 / 255, 2 / 255) },
     },
     vertexShader: `

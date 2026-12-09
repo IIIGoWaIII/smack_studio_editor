@@ -30,9 +30,8 @@ const chrome = spawn(CHROME, [
   '--window-size=1600,1200', '--disable-gpu', '--enable-unsafe-swiftshader', 'about:blank',
 ], { stdio: 'ignore' });
 
-/** Opaque-ish art: brightness above the room's mid tones. The room must be at the same hue on both
- *  sides for this to be clean, so the tool is run with `?hue=0` (its fitted teal) for the numbers; the
- *  editor's default hue matches the shipped capture for looks, not for this measurement. */
+/** Opaque-ish art: brightness above the room's mid tones. Run with the room at the same hue on both
+ *  sides (`?hue=92`) so the comparison is like for like. */
 const isArt = (r, g, b) => r + g + b > 210;
 /** The editor's pale-blue bone blade, and nothing else in either capture. */
 const isBlade = (r, g, b) => b > r + 8 && b > 170 && g > 170 && r > 120;
@@ -441,6 +440,55 @@ console.log(
   }
   const total = blocks.reduce((acc, b) => acc + b.differ, 0);
   console.log(`  total differing pixels ${total} of ${W * H}`);
+}
+
+// Colour characterisation: is the residual a grade (uniform signed delta on flat art) or an edge phase
+// (delta only on 1-px boundaries)? Flats are pixels whose 4-neighbourhood is art on both sides.
+{
+  const rgbAt = (png, x, y) => {
+    const i = (y * png.width + Math.min(png.width - 1, x)) * 4;
+    return [png.data[i], png.data[i + 1], png.data[i + 2]];
+  };
+  let flatN = 0;
+  let edgeN = 0;
+  const dF = [0, 0, 0];
+  const dE = [0, 0, 0];
+  const aF = [0, 0, 0];
+  const aE = [0, 0, 0];
+  for (let y = 1; y < H - 1; y++) {
+    for (let x = 1; x < W - 1; x++) {
+      const j = y * W + x;
+      const oi = (y + bestDy) * W + (x + bestDx);
+      if (!a.art[oi] || !s.art[j]) continue;
+      const edge =
+        !a.art[oi - 1] || !a.art[oi + 1] || !a.art[oi - W] || !a.art[oi + W] ||
+        !s.art[j - 1] || !s.art[j + 1] || !s.art[j - W] || !s.art[j + W];
+      const [or, og, ob] = rgbAt(oursArt, x + bestDx, y + bestDy);
+      const [sr, sg, sb] = rgbAt(shipArt, x, y);
+      const d = [or - sr, og - sg, ob - sb];
+      if (edge) {
+        edgeN++;
+        for (let c = 0; c < 3; c++) {
+          dE[c] += d[c];
+          aE[c] += Math.abs(d[c]);
+        }
+      } else {
+        flatN++;
+        for (let c = 0; c < 3; c++) {
+          dF[c] += d[c];
+          aF[c] += Math.abs(d[c]);
+        }
+      }
+    }
+  }
+  const fmt3 = (v, n) => (n ? v.map((q) => (q / n).toFixed(1)).join(', ') : '-');
+  console.log(`flats ${flatN} px: signed mean dRGB [${fmt3(dF, flatN)}]  mean |d| [${fmt3(aF, flatN)}]`);
+  console.log(`edges ${edgeN} px: signed mean dRGB [${fmt3(dE, edgeN)}]  mean |d| [${fmt3(aE, edgeN)}]`);
+  const flatsTotal = dF.reduce((acc, v) => acc + Math.abs(v), 0);
+  const edgesTotal = dE.reduce((acc, v) => acc + Math.abs(v), 0);
+  console.log(
+    `reading: ${flatsTotal > edgesTotal * 1.5 ? 'systematic grade/colour shift' : 'sub-pixel edge phase'}`,
+  );
 }
 
 // Overlap map: green = both, red = ours only, blue = shipped only, dark = neither.
