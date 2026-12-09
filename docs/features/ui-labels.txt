@@ -1,0 +1,120 @@
+Accept changes to animation rig
+Add action
+Add animation rig to timeline
+Add effect to frame
+Add empty actions keyframe
+Add empty animation rig keyframe
+Add empty grab locator keyframe
+Add empty hitbox keyframe
+Add empty hurtbox keyframe
+Add empty position keyframe
+Add empty sprite keyframe
+Add empty trigger keyframe
+Add grab locator to frame
+Add hitbox
+Add hurtbox
+Add projectile
+Add projectile to frame
+Add sound to frame
+Add sprite
+Add sprite layer
+Add sprite to frame
+Add timeline
+Add to a variable by the given amount
+Add to variable
+Add view
+Apply bind pose
+Apply zero depth offsets
+Bake animation rig
+Bind sprite
+Cancel Attack On Landing
+Clear image
+Clear Player Hit Flag
+Copy all image back to front
+Copy image back to front
+Copy image front to back
+Create a projectile with the given name.
+Create Effect
+Create Projectile
+Delete action
+Delete bone
+Delete frames
+Delete selection
+Delete sprite layer
+Delete sprite layers
+Delete timelines
+Delete view
+Draw on sprite layer
+Edit action parameter
+Edit hitbox
+Erase sprite layer
+Fill sprite layer
+Flip Direction
+Flip image
+Flip sprite X
+Flip sprite Y
+Import animation
+Move selection
+Move sprite layer
+Move view
+Paste frames
+Pause All Players During Ultra
+Play Animation
+Play Sound
+Play Sound From List
+Remove action
+Remove hitbox
+Remove projectile
+Remove Projectile From Game
+Remove the projectile from the game. Only usable in a projectile animation.
+Rename projectile
+Reparent bone
+Restore default depth
+Revert Character Stats To Default
+Rotate selection
+Set a random value in the variable, between 0 and the maximum value given
+Set a variable of type Boolean (true or false).
+Set a variable of type Integer (the numbers 1, 2, 3, etc).
+Set a variable of type Numeric (any number).
+Set a variable of type Text (any word or sequence of words).
+Set bone length
+Set bone name
+Set bone setting
+Set bone setting: 
+Set Boolean
+Set Character Stats
+Set depth
+Set Extra Horizontal Velocity
+Set Extra Velocity In Direction
+Set Extra Velocity To Zero
+Set Extra Velocity Using Input Direction
+Set Extra Vertical Velocity
+Set Horizontal Movement Velocity
+Set Horizontal Speed
+Set horizontal velocity based on input
+Set Integer
+Set Movement Velocity In Direction
+Set Movement Velocity To Zero
+Set Movement Velocity Using Input Direction
+Set Numeric
+Set random value
+Set Temporary Air Control Settings
+Set Temporary Ground Control Settings
+Set Text
+Set the magnitude and direction of the actor's movement speed.
+Set timeline enabled
+Set timeline name
+Set timeline visible in editor
+Set Vertical Movement Velocity
+Set Vertical Speed
+Set view name
+Toggle tween
+Unbind all sprites
+Unbind sprite
+Update canvas settings
+Update character stats
+Update custom variables
+Update depth texture
+Update event actions
+Update layer configuration
+Update projectile properties

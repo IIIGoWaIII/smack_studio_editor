@@ -1,0 +1,27 @@
+{
+  "name": "smack-studio-editor",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/core",
+    "packages/app"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace packages/app",
+    "build": "npm run build --workspace packages/app",
+    "preview": "npm run preview --workspace packages/app",
+    "setup:characters": "node scripts/prepare-characters.mjs",
+    "test:load": "tsx tools/load-test.ts",
+    "typecheck": "tsc -p packages/core/tsconfig.json && tsc -p packages/app/tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/pngjs": "^6.0.5",
+    "pngjs": "^7.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5",
+    "vitest": "^3.0.2"
+  }
+}

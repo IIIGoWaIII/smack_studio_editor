@@ -1,0 +1,534 @@
+﻿import * as THREE from 'three';
+import type { FrameDraw, TextureEntry, TextureIndex } from '@smack/core';
+import { textureName } from '@smack/core';
+import { textureKey } from './stageCore';
+import type { StageState } from './stageCore';
+
+/** Rig units per art px: the 256 px layer cell is 26 rig units across (features/14). */
+const UNITS_PER_PX = 26 / 256;
+/** Layer cells are authored on a 256 px canvas, one cell per layer. */
+const CELL_PX = 256;
+/** Quads across one relief shell's art bbox. The depth maps are smooth puffs, but the grid has to be
+ *  fine enough that a displaced quad does not open a notch in the silhouette once the relief slider
+ *  exaggerates the puff, so it tracks the art resolution instead of a fixed 64. */
+const RELIEF_GRID = 128;
+
+/** Ceiling on a layer's puff, in rig units. The shipped maxDepth values run up to 2.3 rig units on a
+ *  8.9-unit character, and a front/back pair then separates by more than 4 units: measured, that
+ *  ghosts a second silhouette and shifts parts by up to 12 art pixels, which reads as the character
+ *  coming apart. 1 unit keeps the shape while bounding the shift to about a tenth of the body. */
+const RELIEF_MAX_UNITS = 1.0;
+
+/** Depth budget for a whole layer stack, in rig units. ~9% of an 8.9-unit body: enough parallax to
+ *  read as 3D, small enough that no shipped character's head separates from its neck under the
+ *  allowed orbit. Authored spreads run from 2.4 (Tate) to 7.9 (Granite) units, so each frame is
+ *  normalised to this instead of multiplying everything by one global constant. */
+const DEPTH_SPREAD_TARGET = 0.8;
+
+type SpriteLike = FrameDraw['sprites'][number];
+
+interface CellBox {
+  x0: number;
+  y0: number;
+  w: number;
+  h: number;
+}
+
+const depthCache = new Map<string, ImageData | null>();
+const boxCache = new Map<string, CellBox | null>();
+const pixelCache = new Map<string, ImageData | null>();
+
+/** Decoded pixels of one atlas cell, cached. Used for the alpha bbox. */
+function cellPixels(atlases: THREE.Texture[], entry: TextureEntry): ImageData | null {
+  const key = `${entry.atlasIndex}:${entry.x},${entry.y},${entry.w},${entry.h}`;
+  if (pixelCache.has(key)) return pixelCache.get(key) ?? null;
+  const bitmap = atlases[entry.atlasIndex]?.source.data as ImageBitmap | undefined;
+  if (!bitmap) {
+    pixelCache.set(key, null);
+    return null;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = entry.w;
+  canvas.height = entry.h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) {
+    pixelCache.set(key, null);
+    return null;
+  }
+  ctx.drawImage(bitmap, entry.x, entry.y, entry.w, entry.h, 0, 0, entry.w, entry.h);
+  const data = ctx.getImageData(0, 0, entry.w, entry.h);
+  pixelCache.set(key, data);
+  return data;
+}
+
+function getAtlasTexture(atlases: THREE.Texture[], atlasIndex: number): THREE.Texture | null {
+  return atlases[atlasIndex] ?? null;
+}
+
+function atlasSize(atlas: THREE.Texture): { w: number; h: number } {
+  const source = atlas.source.data as { width: number; height: number };
+  return { w: source.width, h: source.height };
+}
+
+function depthPixels(atlases: THREE.Texture[], entry: TextureEntry): ImageData | null {
+  const key = `${entry.atlasIndex}:${entry.x},${entry.y},${entry.w},${entry.h}`;
+  if (depthCache.has(key)) return depthCache.get(key) ?? null;
+  const bitmap = atlases[entry.atlasIndex]?.source.data as ImageBitmap | undefined;
+  if (!bitmap) {
+    depthCache.set(key, null);
+    return null;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = entry.w;
+  canvas.height = entry.h;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) {
+    depthCache.set(key, null);
+    return null;
+  }
+  ctx.drawImage(bitmap, entry.x, entry.y, entry.w, entry.h, 0, 0, entry.w, entry.h);
+  const data = ctx.getImageData(0, 0, entry.w, entry.h);
+  depthCache.set(key, data);
+  return data;
+}
+
+function setRectUv(geometry: THREE.BufferGeometry, rect: TextureEntry, atlas: THREE.Texture): void {
+  const { w, h } = atlasSize(atlas);
+  const uv = geometry.getAttribute('uv') as THREE.BufferAttribute | undefined;
+  if (!uv) return;
+  // Half-texel inset, symmetric about the rect. Edge-to-edge UVs let an edge fragment of a rotated
+  // quad sample the texel just outside the cell, which in a packed atlas is the neighbouring
+  // entry's art: that is what drew single stray pixels (the "floaters") far from a layer's body.
+  // The inset keeps every fragment inside the rect and costs a 1/256 compression, centred, so no
+  // layer shifts relative to its pivot.
+  for (let i = 0; i < uv.count; i++) {
+    const u = uv.getX(i);
+    const v = uv.getY(i);
+    uv.setXY(i, (rect.x + 0.5 + u * (rect.w - 1)) / w, (rect.y + 0.5 + (1 - v) * (rect.h - 1)) / h);
+  }
+  uv.needsUpdate = true;
+}
+
+/** One flat 26x26-unit cell quad, in cell space (centred on the cell, no pivot baked in:
+ *  the pivot already moved `SpriteDraw.centerX/centerY`). */
+function buildFlat(sprite: SpriteLike, atlas: THREE.Texture): THREE.BufferGeometry {
+  const geom = new THREE.PlaneGeometry(sprite.width, sprite.height);
+  setRectUv(geom, sprite.texture, atlas);
+  return geom;
+}
+
+/** Opaque bbox of an atlas cell in cell pixels, cached. The depth cell is authored on the
+ *  _scaledUp_ framing (IoU 0.95 vs 0.05), so relief has to be remapped through these boxes. */
+function alphaBox(atlases: THREE.Texture[], entry: TextureEntry): CellBox | null {
+  const key = `${entry.atlasIndex}:${entry.x},${entry.y},${entry.w},${entry.h}`;
+  if (boxCache.has(key)) return boxCache.get(key) ?? null;
+  const pixels = cellPixels(atlases, entry);
+  if (!pixels) {
+    boxCache.set(key, null);
+    return null;
+  }
+  const data = pixels.data;
+  let x0 = entry.w;
+  let y0 = entry.h;
+  let x1 = -1;
+  let y1 = -1;
+  for (let y = 0; y < entry.h; y++) {
+    for (let x = 0; x < entry.w; x++) {
+      if (data[(y * entry.w + x) * 4 + 3]! < 8) continue;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+    }
+  }
+  const box = x1 < x0 ? null : { x0, y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+  boxCache.set(key, box);
+  return box;
+}
+
+/** Depth-map value (0..1) for a point of the *plain* cell, sampled through the _scaledUp_
+ *  framing the maps are authored on. */function sampleDepth(depth: ImageData, plain: CellBox, up: CellBox, px: number, py: number): number {
+  const sx = up.x0 + ((px - plain.x0) / Math.max(1e-6, plain.w)) * up.w;
+  const sy = up.y0 + ((py - plain.y0) / Math.max(1e-6, plain.h)) * up.h;
+  const ix = Math.min(depth.width - 1, Math.max(0, Math.round(sx)));
+  const iy = Math.min(depth.height - 1, Math.max(0, Math.round(sy)));
+  return (depth.data[(iy * depth.width + ix) * 4] ?? 0) / 255;
+}
+
+/**
+ * One displaced shell of a layer: a grid over the art bbox whose vertices carry the depth
+ * map as a normalized height. The game's path is a displaced plane, not a slice stack
+ * (`WorldPositionOffset` / `MaxDisplacement`, features/02), so this keeps the art intact and
+ * puts the relief inside a single surface.
+ *
+ * The height lives in a vertex attribute and the displacement in `uRelief`, so the relief
+ * slider updates a uniform instead of rebuilding every layer.
+ */
+function buildRelief(
+  sprite: SpriteLike,
+  atlas: THREE.Texture,
+  rect: TextureEntry,
+  plain: CellBox,
+  up: CellBox,
+  depth: ImageData,
+  maxDepthUnits: number,
+  relief: number,
+  facing: 'front' | 'back',
+): { geometry: THREE.BufferGeometry; material: THREE.ShaderMaterial } {
+  const x0 = Math.max(0, Math.floor(plain.x0));
+  const y0 = Math.max(0, Math.floor(plain.y0));
+  const x1 = Math.min(CELL_PX, Math.ceil(plain.x0 + plain.w));
+  const y1 = Math.min(CELL_PX, Math.ceil(plain.y0 + plain.h));
+  const nx = Math.max(1, Math.min(RELIEF_GRID, x1 - x0));
+  const ny = Math.max(1, Math.min(RELIEF_GRID, y1 - y0));
+  const sx = sprite.width / 26;
+  const sy = sprite.height / 26;
+  const { w: atlasW, h: atlasH } = atlasSize(atlas);
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const heights: number[] = [];
+  const indices: number[] = [];
+  const dx = (x1 - x0) / nx;
+  const dy = (y1 - y0) / ny;
+
+  for (let j = 0; j <= ny; j++) {
+    const py = y0 + j * dy;
+    for (let i = 0; i <= nx; i++) {
+      const px = x0 + i * dx;
+      positions.push((px - CELL_PX / 2) * UNITS_PER_PX * sx, (CELL_PX / 2 - py) * UNITS_PER_PX * sy, 0);
+      uvs.push((rect.x + px) / atlasW, (rect.y + py) / atlasH);
+      heights.push(sampleDepth(depth, plain, up, px, py));
+    }
+  }
+  const stride = nx + 1;
+  for (let j = 0; j < ny; j++) {
+    for (let i = 0; i < nx; i++) {
+      const a = j * stride + i;
+      indices.push(a, a + stride, a + 1, a + 1, a + stride, a + stride + 1);
+    }
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setAttribute('aHeight', new THREE.Float32BufferAttribute(heights, 1));
+  geometry.setIndex(indices);
+
+  const material = new THREE.ShaderMaterial({
+    uniforms: {
+      uAtlas: { value: atlas },
+      // Signed: the front shell puffs toward the camera, the back shell away from it.
+      uMaxDepth: { value: facing === 'front' ? maxDepthUnits : -maxDepthUnits },
+      uRelief: { value: relief },
+    },
+    vertexShader: `
+      attribute float aHeight;
+      uniform float uMaxDepth;
+      uniform float uRelief;
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        vec3 p = position;
+        // Gate the puff by how squarely the layer faces the camera. The displacement runs along the
+        // layer's own normal, so at an oblique view it smears the art across screen space and opens
+        // gaps between layers (measured: 25 px of holes at relief 2 on a 45-degree view versus 1 px
+        // when the layer faces the camera). Scaling by |cos| keeps the volume face-on and stops the
+        // tearing at an angle.
+        vec3 n = normalize((modelViewMatrix * vec4(0.0, 0.0, 1.0, 0.0)).xyz);
+        p.z += aHeight * uMaxDepth * uRelief * abs(n.z);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D uAtlas;
+      varying vec2 vUv;
+      void main() {
+        vec4 c = texture2D(uAtlas, vUv);
+        // BLEND_Masked in the shipped build: alpha-tested and opaque, not blended.
+        if (c.a < 0.5) discard;
+        gl_FragColor = c;
+      }
+    `,
+    transparent: false,
+    // Painter order decides which layer is in front, never the depth buffer: a layer whose relief
+    // pokes forward would otherwise win over a nearer layer drawn later, which is exactly the
+    // "wrong parts in front" artifact. Each shell is a single-valued height field, so it cannot
+    // self-intersect from the front and needs no depth test of its own.
+    depthTest: false,
+    depthWrite: false,
+    // Both shells use the same winding and the same grid, and the back shell's displacement is
+    // negative, so it must also be FrontSide. Rendering it BackSide culled it away entirely (hiding
+    // every back shell changed coverage by 0), which left each layer a zero-thickness sheet.
+    side: THREE.FrontSide,
+  });
+
+  return { geometry, material };
+}
+
+function makeFlatMaterial(atlas: THREE.Texture): THREE.MeshBasicMaterial {
+  // BLEND_Masked in the shipped build (features/02): alpha-tested and opaque, not blended.
+  // Blending the atlas edges is what scattered black over the line work, because the
+  // transparent texels are black in RGB.
+  //
+  // No depth test or write: the layer order is decided in full by the painter order the caller
+  // computes (the authored stack in 2D, per-camera depth in the tilted views). Leaving the depth
+  // buffer on let bone z override the stack, which put Lotus's wings in front of her body even
+  // though the rig lists them at the back.
+  return new THREE.MeshBasicMaterial({
+    map: atlas,
+    transparent: false,
+    alphaTest: 0.5,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false,
+    side: THREE.DoubleSide,
+  });
+}
+
+interface SideSpec {
+  atlas: THREE.Texture;
+  rect: TextureEntry;
+  plain: CellBox;
+  up: CellBox;
+  depthRect: TextureEntry;
+  depth: ImageData;
+  maxUnits: number;
+}
+
+/** Everything one side of a layer needs to become a relief shell, or null when the layer has
+ *  no depth map / no relief range on that side. */
+function sideSpec(
+  sprite: SpriteLike,
+  atlases: THREE.Texture[],
+  index: TextureIndex,
+  side: 0 | 1,
+): SideSpec | null {
+  const albedo =
+    side === 1
+      ? index.byName.get(textureName(sprite.layerId, sprite.configIndex, 'albedo', 1))
+      : undefined;
+  const rect = albedo ?? sprite.texture;
+  const atlas = getAtlasTexture(atlases, rect.atlasIndex) ?? getAtlasTexture(atlases, sprite.atlasIndex);
+  if (!atlas) return null;
+  const plain = alphaBox(atlases, rect);
+  const upEntry =
+    index.byName.get(textureName(sprite.layerId, sprite.configIndex, 'scaledUp', side)) ??
+    index.byName.get(textureName(sprite.layerId, sprite.configIndex, 'scaledUp', 0));
+  const up = upEntry ? alphaBox(atlases, upEntry) : null;
+  const depthEntry = index.byName.get(textureName(sprite.layerId, sprite.configIndex, 'depth', side));
+  if (!plain || !up || !depthEntry) return null;
+  const depth = depthPixels(atlases, depthEntry);
+  if (!depth) return null;
+  const maxUnits = Math.min(
+    RELIEF_MAX_UNITS,
+    (side === 0 ? sprite.maxDepthFront : sprite.maxDepthBack) * UNITS_PER_PX,
+  );
+  if (!(maxUnits > 0)) return null;
+  return { atlas, rect, plain, up, depthRect: depthEntry, depth, maxUnits };
+}
+
+function disposeMesh(mesh: THREE.Mesh): void {
+  mesh.geometry.dispose();
+  const mat = mesh.material as THREE.Material | THREE.Material[];
+  if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+  else mat.dispose();
+}
+
+const rectKey = (t: TextureEntry): string => `${textureKey(t, t.atlasIndex)}`;
+const boxKey = (b: CellBox): string => `${b.x0},${b.y0},${b.w},${b.h}`;
+const specKey = (s: SideSpec | null): string =>
+  s ? `${rectKey(s.rect)}|${rectKey(s.depthRect)}|${boxKey(s.plain)}|${boxKey(s.up)}` : '-';
+
+export function rebuildSprites(
+  state: StageState,
+  draw: FrameDraw | null,
+  atlases: THREE.Texture[],
+  showDepthDebug: boolean,
+  options: { displace: boolean; index?: TextureIndex; relief: number },
+): void {
+  const wanted = new Set((draw?.sprites ?? []).map((s) => s.layerId));
+  for (const [id, entry] of state.sprites) {
+    if (wanted.has(id)) continue;
+    state.spriteRoot.remove(entry.mesh);
+    disposeMesh(entry.mesh);
+    if (entry.back) {
+      state.spriteRoot.remove(entry.back);
+      disposeMesh(entry.back);
+    }
+    state.sprites.delete(id);
+  }
+
+  // Authored depth spreads differ by an order of magnitude across the cast (Tate 2.4 rig units,
+  // Granite 7.9), so one global multiplier either flattens tight rigs or lets wide ones fall apart.
+  // Normalise each frame's whole stack to DEPTH_SPREAD_TARGET instead, and let the slider scale that.
+  const depths = (draw?.sprites ?? []).map((sp) => sp.depth);
+  const spread = depths.length ? Math.max(...depths) - Math.min(...depths) : 0;
+  state.depthAutoScale = spread > 1e-3 ? Math.min(1, DEPTH_SPREAD_TARGET / spread) : 1;
+
+  const displacing = options.displace && !showDepthDebug && !!options.index;
+
+  for (let drawIndex = 0; drawIndex < (draw?.sprites.length ?? 0); drawIndex++) {
+    const sprite = draw!.sprites[drawIndex]!;
+    const atlas = getAtlasTexture(atlases, sprite.atlasIndex);
+    if (!atlas) continue;
+    const front = displacing ? sideSpec(sprite, atlases, options.index!, 0) : null;
+    const back = displacing ? sideSpec(sprite, atlases, options.index!, 1) : null;
+    const key = [
+      displacing && front ? 'relief' : 'flat',
+      `${sprite.width.toFixed(4)}x${sprite.height.toFixed(4)}`,
+      specKey(front),
+      specKey(back),
+      showDepthDebug ? 'debug' : 'art',
+    ].join(';');
+
+    let entry = state.sprites.get(sprite.layerId);
+    const needsGeom =
+      !entry ||
+      entry.textureKey !== key ||
+      entry.atlasIndex !== sprite.atlasIndex ||
+      entry.width !== sprite.width ||
+      entry.height !== sprite.height ||
+      entry.debug !== showDepthDebug;
+
+    if (!entry) {
+      const mesh = new THREE.Mesh(buildFlat(sprite, atlas), makeFlatMaterial(atlas));
+      mesh.userData.layerId = sprite.layerId;
+      state.spriteRoot.add(mesh);
+      entry = {
+        mesh,
+        atlasIndex: sprite.atlasIndex,
+        textureKey: '',
+        width: 0,
+        height: 0,
+        debug: showDepthDebug,
+        displaced: false,
+        drawIndex,
+        spin: 0,
+        poseQuat: new THREE.Quaternion(),
+        depth: sprite.depth,
+      };
+      state.sprites.set(sprite.layerId, entry);
+    }
+
+    if (needsGeom) {
+      if (entry.back) {
+        state.spriteRoot.remove(entry.back);
+        disposeMesh(entry.back);
+        entry.back = undefined;
+      }
+      entry.mesh.geometry.dispose();
+      (entry.mesh.material as THREE.Material).dispose();
+
+      if (displacing && front) {
+        const shell = buildRelief(
+          sprite,
+          front.atlas,
+          front.rect,
+          front.plain,
+          front.up,
+          front.depth,
+          front.maxUnits,
+          options.relief,
+          'front',
+        );
+        entry.mesh.geometry = shell.geometry;
+        entry.mesh.material = shell.material;
+        entry.displaced = true;
+        if (back) {
+          const backShell = buildRelief(
+            sprite,
+            back.atlas,
+            back.rect,
+            back.plain,
+            back.up,
+            back.depth,
+            back.maxUnits,
+            options.relief,
+            'back',
+          );
+          const backMesh = new THREE.Mesh(backShell.geometry, backShell.material);
+          backMesh.userData.layerId = sprite.layerId;
+          state.spriteRoot.add(backMesh);
+          entry.back = backMesh;
+        }
+      } else {
+        entry.mesh.geometry = buildFlat(sprite, atlas);
+        entry.mesh.material = makeFlatMaterial(atlas);
+        entry.displaced = false;
+      }
+
+      entry.width = sprite.width;
+      entry.height = sprite.height;
+      entry.textureKey = key;
+      entry.atlasIndex = sprite.atlasIndex;
+      entry.debug = showDepthDebug;
+    }
+
+    // Only the flat path uses a MeshBasicMaterial; the relief shells carry a ShaderMaterial
+    // with no `.color`.
+    const mat = entry.mesh.material as THREE.MeshBasicMaterial;
+    if (mat instanceof THREE.MeshBasicMaterial) {
+      if (showDepthDebug) {
+        // Tint the art rather than filling the cell: the map carries the silhouette, and
+        // dropping it painted 12 overlapping 26-unit quads over the whole viewport.
+        if (mat.map !== atlas) mat.map = atlas;
+        mat.transparent = false;
+        mat.color.setHSL(Math.max(0, Math.min(1, (sprite.depth + 3) / 6)), 0.85, 0.55);
+        mat.alphaTest = 0.5;
+        mat.opacity = 1;
+      } else {
+        if (mat.map !== atlas) mat.map = atlas;
+        mat.transparent = false;
+        mat.color.setRGB(1, 1, 1);
+        mat.alphaTest = 0.5;
+        mat.opacity = 1;
+      }
+      mat.needsUpdate = true;
+    }
+
+    // Cell-space geometry plus a mesh placed at the sprite centre: the pivot already lives in
+    // centerX/centerY (scene.ts), so pivot or z edits move the mesh and never rebuild geometry.
+    entry.mesh.position.set(sprite.centerX, sprite.centerY, sprite.depth * state.depthScale * state.depthAutoScale);
+    entry.mesh.quaternion.set(sprite.quat.x, sprite.quat.y, sprite.quat.z, sprite.quat.w);
+    // The pose quat is a pure Z rotation (scene.ts), so the roll angle recovers from it directly.
+    entry.spin = 2 * Math.atan2(sprite.quat.z, sprite.quat.w);
+    entry.poseQuat.set(sprite.quat.x, sprite.quat.y, sprite.quat.z, sprite.quat.w);
+    // Paint order comes from the document's layer stack (draw.sprites is already back-to-front):
+    // sequential render order, not a depth quantum, so layers at the same depth cannot swap and the
+    // authored stack always wins. Room sits at -31..-9, the bone overlay at 10000+.
+    entry.mesh.renderOrder = 1000 + drawIndex * 3 + 2;
+    entry.mesh.visible = true;
+    entry.depth = sprite.depth;
+    entry.drawIndex = drawIndex;
+
+    if (entry.back) {
+      entry.back.position.copy(entry.mesh.position);
+      entry.back.quaternion.copy(entry.mesh.quaternion);
+      entry.back.renderOrder = entry.mesh.renderOrder - 2;
+      entry.back.visible = true;
+    }
+  }
+}
+
+/** Live relief multiplier for every shell, so the slider does not rebuild geometry. */
+export function applyRelief(state: StageState, relief: number): void {
+  for (const entry of state.sprites.values()) {
+    for (const mesh of [entry.mesh, entry.back]) {
+      if (!mesh) continue;
+      const mat = mesh.material as THREE.ShaderMaterial;
+      if (mat.uniforms?.uRelief) mat.uniforms.uRelief.value = relief;
+    }
+  }
+}
+
+
+
+
+
+
+
+
+
+
+

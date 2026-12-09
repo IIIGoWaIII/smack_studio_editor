@@ -1,0 +1,265 @@
+﻿import type { Animation, CharacterProject } from './format';
+import {
+  DEG,
+  computeSkeleton,
+  conjQuat,
+  inPlaneDegrees,
+  mulQuat,
+  normalizeQuat,
+  rotate as rotateVec,
+  sampleRig,
+  transformToPose,
+  type SampleOptions,
+  type Quat,
+  type WorldBone,
+} from './rig';
+import { textureName, type TextureEntry, type TextureIndex } from './textureIndex';
+import { layerSortDepth } from './depth';
+
+/** Pixel bounds of a texture's opaque content, in atlas pixels. */
+export interface PxBounds {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+/** Reads the alpha bbox of an atlas rect. Used for pivot anchoring. */
+export type ContentMeasure = (atlasIndex: number, rect: TextureEntry) => PxBounds | null;
+
+export interface FrameDrawOptions extends SampleOptions {
+  /** Canvas size in rig units (256 px maps to this). Default 26. */
+  canvasSize: number;
+  side: 0 | 1;
+  kind: 'albedo' | 'scaledUp';
+  /** Show the bind pose (artwork as drawn). */
+  restPose?: boolean;
+  /** Read the alpha bbox of an atlas rect (plain albedo cell) for pivot anchoring. */
+  measure?: (atlasIndex: number, rect: TextureEntry) => { x0: number; y0: number; x1: number; y1: number } | null;
+  // Legacy fields accepted so existing app/calibrate compile; ignored by the corrected renderer.
+  canvasCenterX: number;
+  canvasCenterY: number;
+  parentTip: boolean;
+  extraRotationDeg: number;
+  depthScale: number;
+}
+
+/** Accepts legacy callers that omit calibration-only fields. */
+export type FrameDrawBuildOptions = Omit<FrameDrawOptions, 'canvasCenterX' | 'canvasCenterY' | 'parentTip' | 'extraRotationDeg' | 'depthScale'> &
+  Partial<Pick<FrameDrawOptions, 'canvasCenterX' | 'canvasCenterY' | 'parentTip' | 'extraRotationDeg' | 'depthScale'>>;
+
+export interface SpriteDraw {
+  layerId: string;
+  layerName: string;
+  texture: TextureEntry;
+  atlasIndex: number;
+  centerX: number;
+  centerY: number;
+  /** Index of the layer in `animationRigLayers`. That list is authored front-to-back, which is the
+   *  2D paint order: the shipped editor stacks layers exactly as the Sprite Layers pane lists them.
+   *  Depth (bone z + depthOffset) only decides parallax in the tilted views. */
+  order: number;
+  /** World-space sort key in rig units. */
+  depth: number;
+  /** Full 256-cell quad size in world units. */
+  width: number;
+  height: number;
+  /** In-plane rotation delta (bind -> pose) as a quaternion. */
+  quat: Quat;
+  /** Pivot position in cell pixels, origin top-left. */
+  pivotX: number;
+  pivotY: number;
+  side: 0 | 1;
+  configIndex: number;
+  /** Per-config depth range from the shipped document (canvas units). */
+  maxDepthFront: number;
+  maxDepthBack: number;
+}
+
+export interface FrameDraw {
+  frame: number;
+  bones: WorldBone[];
+  bindBones: WorldBone[];
+  sprites: SpriteDraw[];
+  skipped: string[];
+}
+
+interface Pivot {
+  x: number;
+  y: number;
+}
+
+function quatFromDegreesZ(deg: number): Quat {
+  const rad = (deg * DEG) / 2;
+  return { x: 0, y: 0, z: Math.sin(rad), w: Math.cos(rad) };
+}
+
+/** Pivot in cell pixels (origin top-left) from the layer albedo bbox + config fractions. */
+function pivotPx(
+  bbox: { x0: number; y0: number; x1: number; y1: number },
+  fx: number,
+  fy: number,
+): Pivot {
+  const w = Math.max(1, bbox.x1 - bbox.x0 + 1);
+  const h = Math.max(1, bbox.y1 - bbox.y0 + 1);
+  return { x: bbox.x0 + fx * w, y: bbox.y0 + (1 - fy) * h };
+}
+
+function cellPxToRig(px: number, py: number, unitsPerPx: number): { x: number; y: number } {
+  // Canvas centre is the character origin: 256 px = canvasSize units.
+  return { x: (px - 128) * unitsPerPx, y: (128 - py) * unitsPerPx };
+}
+
+export function buildFrameDraw(
+  project: CharacterProject,
+  index: TextureIndex,
+  anim: Animation,
+  frame: number,
+  opts: FrameDrawBuildOptions,
+): FrameDraw | null {
+  const rig = project.animationRigs[0];
+  if (!rig) return null;
+  const sample = sampleRig(anim, frame, opts);
+  if (!sample) return null;
+
+  const canvasSize = opts.canvasSize ?? 26;
+  const unitsPerPx = canvasSize / 256;
+
+  // Bind chain: parentTip is false everywhere; walk parentIndex topologically.
+  const bindPoses = rig.bindTransformList.map(transformToPose);
+  const bindSkeleton = computeSkeleton(rig, bindPoses, { parentTip: false });
+  const posedSkeleton = opts.restPose ? bindSkeleton : computeSkeleton(rig, sample.bones, { parentTip: false });
+
+  const sprites: SpriteDraw[] = [];
+  const skipped: string[] = [];
+  const pivotCache = new Map<string, Pivot>();
+
+  for (let layerOrder = 0; layerOrder < rig.animationRigLayers.length; layerOrder++) {
+    const layer = rig.animationRigLayers[layerOrder]!;
+    const view = sample.layers.get(layer.uniqueId);
+    if (view && !view.enabled) continue;
+    const config = layer.configurationList[0];
+    if (!config) continue;
+    const configIndex = 0;
+    const boneIndex = config.boneIndices[0];
+    const bone = boneIndex === undefined ? undefined : posedSkeleton.get(boneIndex);
+    const bindBone = boneIndex === undefined ? undefined : bindSkeleton.get(boneIndex);
+    if (!bone || !bindBone) {
+      skipped.push(`${layer.uniqueId}: no bound bone`);
+      continue;
+    }
+    const texture = index.byName.get(textureName(layer.uniqueId, configIndex, opts.kind, opts.side));
+    if (!texture) {
+      skipped.push(`${layer.uniqueId}: texture not in atlas index`);
+      continue;
+    }
+
+    // Pivot from albedo bbox (plain framing). Cache per layer/config/texture rect.
+    const pivotKey = `${layer.uniqueId}:${configIndex}:${texture.atlasIndex}:${texture.x},${texture.y},${texture.w},${texture.h}`;
+    let pivot = pivotCache.get(pivotKey);
+    if (!pivot) {
+      const albedo = opts.kind === 'albedo' ? texture : index.byName.get(textureName(layer.uniqueId, configIndex, 'albedo', opts.side)) ?? texture;
+      const bbox = opts.measure?.(albedo.atlasIndex, albedo) ?? { x0: 0, y0: 0, x1: albedo.w - 1, y1: albedo.h - 1 };
+      // Shipped files contain sentinel pivot fractions (Katsuro "diabolo" 127, Spry "Blaster" 117,
+      // Nimbi "3d Rim" 182) that are not fractions at all. Treat only those as centred. Values
+      // slightly outside the art bbox are legitimate (Tate's tail 1.045, Lucille's thigh 1.636,
+      // Dagen's hand -0.111): clamping those to 0.5 moved the pivot to the cell centre and made the
+      // layer swing off the body in poses with big rotations.
+      const clampFraction = (v: number | undefined): number =>
+        typeof v === 'number' && Number.isFinite(v) && v >= -1 && v <= 2 ? v : 0.5;
+      const fx = clampFraction(config.boneCenterOfRotationFractionXs?.[0]);
+      const fy = clampFraction(config.boneCenterOfRotationFractionYs?.[0]);
+      pivot = pivotPx(bbox, fx, fy);
+      pivotCache.set(pivotKey, pivot);
+    }
+
+    const pivotCell = cellPxToRig(pivot.x, pivot.y, unitsPerPx);
+    const bindPivotCell = { x: bindBone.world.x, y: bindBone.world.y };
+
+    // In-plane rotation only. The full authored quaternion includes tilt and spin, and rotating the
+    // sprite plane out of the screen makes layers edge-on in the 2D view: Ari's thigh carries an
+    // 86-degree out-of-plane delta and the leg disappeared. The game's 2D canvas is a flat
+    // composite, so the projected rotation is the correct 2D read; tilt and spin belong to the
+    // tilted views, which get them from the camera.
+    const delta = normalizeQuat(mulQuat(bone.worldQuat, conjQuat(bindBone.worldQuat)));
+    const planarQ = quatFromDegreesZ(inPlaneDegrees(delta));
+
+    // Scale the quad by the bone's scaleX/scaleY about the pivot.
+    const sx = bone.scale.x;
+    const sy = bone.scale.y;
+    // Cell center (128,128) in rig units relative to pivot, scaled about pivot, rotated with the
+    // quad so a layer never detaches from its bone.
+    // bindPivotCell is kept for clarity/documentation of the contract (equals bindBone.world).
+    void bindPivotCell;
+    const centerOffset = { x: (0 - pivotCell.x) * sx, y: (0 - pivotCell.y) * sy, z: 0 };
+    const rotated = rotateVec(planarQ, centerOffset);
+
+    // worldCell = bone.world + R(planar) * ((cellCenter - pivotCell) * scale)
+    const centerX = bone.world.x + rotated.x;
+    const centerY = bone.world.y + rotated.y;
+
+    // Depth sort key: bone z plus the depthOffset bias, in rig units. See depth.ts.
+    const depth = layerSortDepth(bone.world.z, bone.depthOffset, 0);
+
+    sprites.push({
+      layerId: layer.uniqueId,
+      layerName: layer.name,
+      texture,
+      atlasIndex: texture.atlasIndex,
+      centerX,
+      centerY,
+      order: layerOrder,
+      depth,
+      quat: planarQ,
+      width: canvasSize * sx,
+      height: canvasSize * sy,
+      pivotX: pivot.x,
+      pivotY: pivot.y,
+      side: opts.side,
+      configIndex,
+      maxDepthFront: config.maxDepthFront ?? 0,
+      maxDepthBack: config.maxDepthBack ?? 0,
+    });
+  }
+
+  // Back to front. The authored layer list is front-to-back, so the highest index paints first.
+  sprites.sort((a, b) => b.order - a.order || a.depth - b.depth);
+
+  return {
+    frame,
+    bones: [...posedSkeleton.values()],
+    bindBones: [...bindSkeleton.values()],
+    sprites,
+    skipped,
+  };
+}
+
+export interface Bounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+/** Bounding box of the drawn sprites, used to frame the viewport. */
+export function drawBounds(draw: FrameDraw): Bounds | null {
+  if (!draw.sprites.length) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const sprite of draw.sprites) {
+    const halfW = sprite.width / 2;
+    const halfH = sprite.height / 2;
+    const rad = 2 * Math.atan2(sprite.quat.z, sprite.quat.w);
+    const cos = Math.abs(Math.cos(rad));
+    const sin = Math.abs(Math.sin(rad));
+    const reachX = halfW * cos + halfH * sin;
+    const reachY = halfW * sin + halfH * cos;
+    minX = Math.min(minX, sprite.centerX - reachX);
+    maxX = Math.max(maxX, sprite.centerX + reachX);
+    minY = Math.min(minY, sprite.centerY - reachY);
+    maxY = Math.max(maxY, sprite.centerY + reachY);
+  }
+  return { minX, minY, maxX, maxY };
+}

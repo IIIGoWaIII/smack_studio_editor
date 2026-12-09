@@ -1,0 +1,11 @@
+﻿import { readFileSync } from 'node:fs';
+import { parseTextureIndexBinary, toTopLeftOrigin, textureName } from '../packages/core/src/textureIndex';
+const dir = 'Ari-character_ref';
+const raw = await parseTextureIndexBinary(new Uint8Array(readFileSync(`${dir}/texturesDataBinary.txt`)));
+console.log('yFromBottom', raw.yFromBottom);
+const e0 = raw.byName.get('Layer6_0_0')!;
+console.log('raw Layer6_0_0', e0.x, e0.y);
+const flipped = toTopLeftOrigin(raw, [4096, 4096]);
+const e1 = flipped.byName.get('Layer6_0_0')!;
+console.log('flipped Layer6_0_0', e1.x, e1.y);
+console.log('textureName check', textureName('Layer6', 0, 'albedo', 0));

@@ -1,0 +1,1268 @@
+﻿import * as THREE from 'three';
+import type { FrameDraw, TextureEntry } from '@smack/core';
+
+/** The game's three editor cameras (features/01, features/02): a flat front view, an
+ *  orthographic tilt where depth reads as parallax, and a free perspective orbit. */
+export type StageMode = '2d' | '2.5d' | '3d';
+
+export interface StageProps {
+  draw: FrameDraw | null;
+  atlases: THREE.Texture[];
+  mode: StageMode;
+  showBones?: boolean;
+  showGrid?: boolean;
+  showDepthDebug?: boolean;
+  selectedBone?: number | null;
+  onSelectBone?: (boneIndex: number | null) => void;
+}
+
+export interface SpriteEntry {
+  mesh: THREE.Mesh;
+  atlasIndex: number;
+  textureKey: string;
+  width: number;
+  height: number;
+  debug: boolean;
+  /** Displaced dual shell instead of a flat quad (2.5d / 3d). */
+  displaced: boolean;
+  /** Position in the document's paint order (0 = furthest back), used where depth ties. */
+  drawIndex: number;
+  /** In-plane rotation from the pose, radians. Kept separately so the tilted views can billboard
+   *  the quad (face it at the camera by yaw) without losing the pose's roll. */
+  spin: number;
+  /** Full pose orientation, used by the billboard to keep tilt and spin when the camera orbits. */
+  poseQuat: THREE.Quaternion;
+  /** Layer sort key in rig units, used to paint layers back-to-front per camera side. */
+  depth: number;
+  /** Far shell of the slab, drawn before the front one. */
+  back?: THREE.Mesh;
+
+}
+
+export interface StageState {
+  renderer: THREE.WebGLRenderer;
+  /** 256x256 offscreen target the rig is rendered into (features/02). */
+  pixelTarget: THREE.WebGLRenderTarget;
+  screenScene: THREE.Scene;
+  screenCam: THREE.OrthographicCamera;
+  screenQuad: THREE.Mesh;
+  /** Art-resolution target for the tilted views: the whole viewport at one texel per art pixel, so
+   *  the upscale keeps the pixel-art look without cropping anything. */
+  quantTarget: THREE.WebGLRenderTarget;
+  quantScene: THREE.Scene;
+  quantQuad: THREE.Mesh;  /** Supersampled target and blit quad for the room: the grid's antialiasing comes from
+   *  downsampling it, so line weight matches the game's soft bands while the rig stays crisp. */
+  roomTarget: THREE.WebGLRenderTarget;
+  roomScene: THREE.Scene;
+  roomQuad: THREE.Mesh;
+  scene: THREE.Scene;
+  spriteRoot: THREE.Group;
+  boneRoot: THREE.Group;
+  /** The room's planes (floor, back wall, side walls). They share one world-space grid lattice. */
+  grids: THREE.Mesh[];
+  axes: THREE.Group;
+  ortho: THREE.OrthographicCamera;
+  /** Face-on square-frustum camera for the 2D rig target. */
+  rigCam: THREE.OrthographicCamera;
+  persp: THREE.PerspectiveCamera;
+  sprites: Map<string, SpriteEntry>;
+  boneLines: THREE.LineSegments;
+  bonePoints: THREE.Points;
+  bonePick: THREE.Mesh[];
+  boneDirection: THREE.Group;
+  raycaster: THREE.Raycaster;
+  pointer: THREE.Vector2;
+  size: { w: number; h: number };
+  /** Drawing-buffer size in device pixels. Every camera and the 2D snap work in these units, so
+   *  one art pixel maps to a whole number of real pixels on any display scale. */
+  buffer: { w: number; h: number };
+  /** Supersampling actually used by the room pass, capped so HiDPI viewports stay affordable. */
+  roomSS: number;
+  mode: StageMode;
+  orbit: { yaw: number; pitch: number; distance: number; target: THREE.Vector3 };
+  /** 2D pixel canvas: integer screen px per art px, and the snapped centred mapping. */
+  canvas2d: { scale: number; sidePx: number; dxPx: number; dyPx: number };
+  /** Screen pixels per rig unit at the orbit target plane. The single zoom value the three
+   *  modes share, so switching cameras never changes the apparent size of the character. */
+  pxPerUnit: number;
+  /** Display-only multiplier on the depth axis. Authored depthOffset/bone z separate layers by up
+   *  to 4 rig units, which reads as detached parts on a 9-unit character; the tilted views scale the
+   *  spread so the character stays in one piece while still showing parallax. */
+  depthScale: number;
+  /** Per-frame normalisation so every character's whole stack spans the same small depth budget. */
+  depthAutoScale: number;
+  dragging: null | { kind: 'pan' | 'orbit'; x: number; y: number; button: number };
+  pointerDown: { x: number; y: number } | null;
+  render: () => void;
+  dispose: () => void;
+}
+
+const BONE_COLOR = 0x7fd0ff;
+/** Vertical centre of the character, used to frame the 2D room and the rig alike. */
+const ROOM_CENTER_Y = 4.95;
+/** Room camera aim offset. Fitted to the shipped editor: the floor/wall seam sits a little above
+ *  the middle of the frame and the floor takes slightly less than half of it (features/01). */
+const ROOM_UP = -2.5;
+/** The rig camera looks this much above the room centre: the game centres the character at 54.5%. */
+const RIG_UP = -0.35;
+/** 2D is a fixed front view (Blender's numpad 1): the canvas is always centred on the character
+ *  and the room is always seen from the shipped editor's authored angle. */
+const ROOM2D_YAW = 0;
+const ROOM2D_PITCH = (-8 * Math.PI) / 180;
+const ROOM2D_DIST = 19.01;
+const BG = 0x11161d;
+/** The art canvas: 256 px across 26 rig units (features/14). */
+const CANVAS_PX = 256;
+const CANVAS_UNITS = 26;
+/** Character silhouette height in art px, used to pick the default integer zoom. */
+const CHAR_ART_H = 88;
+export const MIN_CANVAS_SCALE = 1;
+export const MAX_CANVAS_SCALE = 24;
+/** The 3D orbit is a long lens on purpose: a 45 deg fov puts a 26-unit layer cell inside the
+ *  frustum, so each cell is perspective-sheared against itself and the layers stop lining up
+ *  with the 2D composite. 30 deg keeps the same framing at a distance the room is built for. */
+const FOV_3D = 30;
+/** Default three-quarter angles. 2.5d is the same orbit clamped to a shallow tilt. */
+const YAW_DEG = 25;
+const PITCH_DEG = -20;
+const YAW_25D_DEG = 20;
+const PITCH_25D_DEG = -15;
+/** 2.5d and 3d pitch limits. A layer stack seen from too steep an angle collapses to its top edges:
+ *  past ~35 degrees the character stops reading as a character. Yaw is bounded for the same reason,
+ *  at the point where a layer is still more than half as wide as it is face-on. */
+export const MAX_TILT = 35 * (Math.PI / 180);
+export const MAX_YAW_25D = 30 * (Math.PI / 180);
+export const MAX_YAW_3D = 55 * (Math.PI / 180);
+/** Back wall distance from the rig plane (module scope: the wall grid is anchored to it). */
+const WALL_Z = -7;
+/** Rig units per grid cell. Grows with a smaller default zoom: the room camera derives its fov
+ *  from pxPerUnit, so the cell has to be sized for the framing the editor opens at. Fitted so the
+ *  wall pitch measures ~78 px at the default 2D scale, like the shipped editor. */
+const ROOM_CELL = 2.1;
+/** Room render supersampling: the downsample supplies the antialiasing for the grid.
+ *  ?ss=N overrides it for the sweep; the shader's band is scaled so the on-screen stroke
+ *  stays constant and only the edge quality changes. */
+const ROOM_SS_DEFAULT = 2;
+/** Largest render target edge the room pass will use, so a 2x-HiDPI viewport does not ask for an
+ *  8K supersampled buffer. */
+const ROOM_SS_MAX_EDGE = 4096;
+function roomSS(): number {
+  const m = typeof location !== 'undefined' ? /[?&]ss=([1-8])/.exec(location.search) : null;
+  return m ? Number(m[1]) : ROOM_SS_DEFAULT;
+}
+/** On-screen grid stroke in px, core plus halo. The shipped editor profiles as a hard 4 px core
+ *  with a ~10 px decay; GRID_CORE is the fraction of the band that stays at full intensity. */
+const GRID_BAND_PX = 8.5;
+const GRID_CORE = 0.25;
+/** Grid origin in cells. Fitted against the game's line phase; ?gx / ?gy override it. */
+const GRID_ORIGIN = { x: 0, y: 0 };
+function gridOrigin(): { x: number; y: number } {
+  const q = typeof location !== 'undefined' ? location.search : '';
+  const gx = /[?&]gx=(-?[\d.]+)/.exec(q);
+  const gy = /[?&]gy=(-?[\d.]+)/.exec(q);
+  return { x: gx ? Number(gx[1]) : GRID_ORIGIN.x, y: gy ? Number(gy[1]) : GRID_ORIGIN.y };
+}
+
+/**
+ * Grid drawn from screen-space derivatives instead of geometry or a texture.
+ *
+ * The lines are a lattice in world rig units: each plane passes the two world axes it spans, so
+ * the back wall, the side walls and the floor all continue the same grid across their seams. A
+ * texture would mip away to dashes, a `GridHelper` is capped at one pixel, and world-space quads
+ * thin out as the floor recedes; a derivative-based line keeps the game's 2-3 px stroke instead.
+ */
+function gridMaterial(
+  base: number,
+  line: number,
+  axisU: THREE.Vector3,
+  axisV: THREE.Vector3,
+  offset: { x: number; y: number },
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      baseColor: { value: new THREE.Color(base) },
+      lineColor: { value: new THREE.Color(line) },
+      axisU: { value: axisU },
+      axisV: { value: axisV },
+      offset: { value: new THREE.Vector2(offset.x, offset.y) },
+      cell: { value: ROOM_CELL },
+      widthPx: { value: (GRID_BAND_PX * roomSS()) / 2 },
+      coreFrac: { value: GRID_CORE },
+      // The room is lit from above and dies to near-black at the frame edges. A multiplicative
+      // vignette is what the shipped editor uses; an additive warm term alone can only brighten.
+      uVigFloor: { value: 0.2 },
+      uRes: { value: new THREE.Vector2(1, 1) },
+      uCentre: { value: new THREE.Vector2(0.5, 0.5) },
+      uRadius: { value: 0.5 },
+    },
+    vertexShader: `
+      varying vec3 vWorld;
+      void main() {
+        vec4 world = modelMatrix * vec4(position, 1.0);
+        vWorld = world.xyz;
+        gl_Position = projectionMatrix * viewMatrix * world;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 baseColor;
+      uniform vec3 lineColor;
+      uniform vec3 axisU;
+      uniform vec3 axisV;
+      uniform vec2 offset;
+      uniform float cell;
+      uniform float widthPx;
+      uniform float coreFrac;
+      uniform float uVigFloor;
+      uniform vec2 uRes;
+      uniform vec2 uCentre;
+      uniform float uRadius;
+      varying vec3 vWorld;
+
+      // 1 on a cell edge, holding full intensity for corePx then ramping out to widthPx.
+      // A cell that is too small to resolve on screen fades out instead of merging into a solid
+      // wash: that is what keeps a grid seen at a grazing angle (the wall and the far floor in
+      // 3d) readable, where a cell can shrink to a couple of pixels.
+      float gridLine(vec2 g) {
+        vec2 d = max(fwidth(g), vec2(0.000001));
+        vec2 px = abs(fract(g - 0.5) - 0.5) / d; // pixels from the nearest cell edge
+        vec2 cellPx = 1.0 / d;                  // pixels per cell
+        // Profile fitted to the shipped grid: a hard core with a long, soft decay, not a
+        // symmetric falloff. The halo is most of the band, which is what gives the lines bloom.
+        float corePx = widthPx * coreFrac;
+        float ramp = max(widthPx - corePx, 0.0001);
+        vec2 line = 1.0 - clamp((px - corePx) / ramp, 0.0, 1.0);
+        vec2 fade = smoothstep(vec2(2.0), vec2(6.0), cellPx);
+        return max(line.x * fade.x, line.y * fade.y);
+      }
+
+      void main() {
+        // Project the fragment onto the world lattice: the same cell grid on every plane, so the
+        // corners and the floor/wall seam line up instead of restarting at each mesh.
+        vec2 g = vec2(dot(vWorld, axisU), dot(vWorld, axisV)) / cell + offset;
+        float minor = gridLine(g * 2.0);   // half-cell lines: dim, as in the shipped grid
+        float major = gridLine(g);
+        vec3 c = mix(baseColor, lineColor, minor * 0.22);
+        c = mix(c, lineColor, major);
+        vec2 suv = gl_FragCoord.xy / max(uRes, vec2(1.0));
+        float rr = length((suv - uCentre) * vec2(uRes.x / max(uRes.y, 1.0), 1.0));
+        // Light from above: the wall reads brighter towards the top of the frame.
+        c *= mix(1.0, 1.14, smoothstep(0.35, 1.0, suv.y));
+        // Multiplicative vignette to near-black at the edges (the shipped room falls to ~15%).
+        c *= mix(1.0, uVigFloor, smoothstep(0.5, 1.15, rr));
+        // A cool rim around the rig, on top of the vignette: the shipped room brightens towards
+        // the character with a cyan cast, not a warm one.
+        float wgt = 1.0 - smoothstep(0.0, uRadius, rr);
+        c += vec3(6.0, 14.0, 16.0) / 255.0 * wgt;
+        gl_FragColor = vec4(c, 1.0);
+      }
+    `,
+  });
+}
+
+export function createStage(host: HTMLDivElement): StageState {
+  THREE.ColorManagement.enabled = false;
+  const renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true });
+  // Render at the device pixel ratio. Forcing 1 makes the browser upsample the finished canvas on
+  // any HiDPI display, which destroys pixel art: one art pixel stops being one uniform block.
+  // The 2D view then snaps its integer zoom in *device* pixels (see syncCanvas2d).
+  renderer.setPixelRatio(Math.min(3, window.devicePixelRatio || 1));
+  renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+  // Two passes into the same frame (room + upscaled rig composite). Three's automatic clear
+  // before every render() was wiping the first one, so the grid room and bone overlays
+  // never reached the canvas.
+  renderer.autoClear = false;
+  renderer.setClearColor(BG, 1);
+  renderer.domElement.style.display = 'block';
+  renderer.domElement.style.width = '100%';
+  renderer.domElement.style.height = '100%';
+  renderer.domElement.style.outline = 'none';
+  host.appendChild(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  scene.add(new THREE.AmbientLight(0xffffff, 0.75));
+  const key = new THREE.DirectionalLight(0xffffff, 1.6);
+  key.position.set(3, 6, 12);
+  scene.add(key);
+  const fill = new THREE.DirectionalLight(0xbfd8ff, 0.5);
+  fill.position.set(-6, 2, -8);
+  scene.add(fill);
+  const spriteRoot = new THREE.Group();
+  const boneRoot = new THREE.Group();
+  scene.add(spriteRoot);
+  scene.add(boneRoot);
+
+  const ortho = new THREE.OrthographicCamera(-10, 10, 10, -10, -5000, 5000);
+  ortho.position.set(0, 0, 100);
+  ortho.lookAt(0, 0, 0);
+  const persp = new THREE.PerspectiveCamera(45, 1, 0.1, 5000);
+  persp.position.set(30, 30, 60);
+
+  // Straight-on, square-frustum camera for the rig target in 2D. The room is drawn with the
+  // orbiting camera, but the layer billboards must stay face-on or they foreshorten.
+  const rigCam = new THREE.OrthographicCamera(-1, 1, 1, -1, -5000, 5000);
+
+  // The shipped editor's viewport is a corner of a grid room: a dark teal floor and back wall
+  // carrying bright near-white grid lines, with a cool glow behind the character and emissive
+  // strips along the top and left of the frame. Colours are sampled from the in-game Character
+  // Editor and matched in chromaticity (G-B small, G-R large) rather than brightness, which the
+  // vignette supplies.
+  const ROOM_WALL = 0x5f8577; // (95,133,119) sampled on the far wall
+  const ROOM_FLOOR = 0x629486; // (98,148,134) sampled on the floor
+  const ROOM_LINE = 0xfaffeb; // (250,255,235)
+  const BAR_CORE = 0xfaffff; // emissive strip core
+  const BAR_HALO = 0x28c6cf; // emissive strip bloom
+  // The rig stands with its feet this far above the room origin; the floor is raised to meet them
+  // so the character stands on the grid instead of floating above it.
+  const FOOT_Y = 0.5;
+  // A room, not an endless plane: back, left and right walls around the floor. A 3D orbit then
+  // always has a wall behind the character wherever it swings, and 2D still frames the back wall
+  // straight on. Its width sets the orbit radius: the camera must stay inside the walls.
+  const ROOM_W = 50;
+  const ROOM_D = 50;
+  const ROOM_H = 45;
+
+  const AXIS_X = new THREE.Vector3(1, 0, 0);
+  const AXIS_Y = new THREE.Vector3(0, 1, 0);
+  const AXIS_Z = new THREE.Vector3(0, 0, 1);
+  const WALL_Y = ROOM_H / 2 - 4; // low enough that the wall's bottom edge is under the floor
+
+  const gridPlane = (w: number, h: number, axisU: THREE.Vector3, axisV: THREE.Vector3, base: number): THREE.Mesh =>
+    new THREE.Mesh(new THREE.PlaneGeometry(w, h), gridMaterial(base, ROOM_LINE, axisU, axisV, gridOrigin()));
+
+  const ground = gridPlane(ROOM_W, ROOM_D, AXIS_X, AXIS_Z, ROOM_FLOOR);
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.set(0, FOOT_Y, WALL_Z + ROOM_D / 2);
+  ground.renderOrder = -12;
+  scene.add(ground);
+
+  const wall = gridPlane(ROOM_W, ROOM_H, AXIS_X, AXIS_Y, ROOM_WALL);
+  wall.position.set(0, WALL_Y, WALL_Z);
+  wall.renderOrder = -31;
+  scene.add(wall);
+
+  // The side walls run a little past the back wall so the corner has no hairline gap to see
+  // through at a grazing angle.
+  const SIDE_D = ROOM_D + 0.1;
+  const wallLeft = gridPlane(SIDE_D, ROOM_H, AXIS_Z, AXIS_Y, ROOM_WALL);
+  wallLeft.rotation.y = Math.PI / 2;
+  wallLeft.position.set(-ROOM_W / 2, WALL_Y, WALL_Z + SIDE_D / 2 - 0.05);
+  wallLeft.renderOrder = -31;
+  scene.add(wallLeft);
+
+  const wallRight = gridPlane(SIDE_D, ROOM_H, AXIS_Z, AXIS_Y, ROOM_WALL);
+  wallRight.rotation.y = -Math.PI / 2;
+  wallRight.position.set(ROOM_W / 2, WALL_Y, WALL_Z + SIDE_D / 2 - 0.05);
+  wallRight.renderOrder = -31;
+  scene.add(wallRight);
+
+  // Every plane of the room shares one world lattice, so the shader updates below (stroke width,
+  // glow centre) and the render loop's visibility toggles only need this one list.
+  const grids = [ground, wall, wallLeft, wallRight];
+
+  // Glow behind the character. Cool, not warm: the shipped room's brightening around the rig is
+  // a cyan wash, and its only warm pixels are the character itself.
+  const glowTex = ((): THREE.Texture => {
+    const size = 256;
+    const cv = document.createElement('canvas');
+    cv.width = size;
+    cv.height = size;
+    const ctx = cv.getContext('2d')!;
+    const grad = ctx.createRadialGradient(size / 2, size * 0.58, 0, size / 2, size * 0.58, size / 2);
+    grad.addColorStop(0, 'rgba(170,226,226,0.12)');
+    grad.addColorStop(0.5, 'rgba(150,205,205,0.07)');
+    grad.addColorStop(1, 'rgba(95,140,135,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.NoColorSpace;
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    return tex;
+  })();
+  const glow = new THREE.Mesh(
+    new THREE.PlaneGeometry(16, 16),
+    new THREE.MeshBasicMaterial({ map: glowTex, transparent: true, depthWrite: false, depthTest: false }),
+  );
+  glow.position.set(0, ROOM_CENTER_Y, WALL_Z + 0.5);
+  glow.renderOrder = -20;
+  scene.add(glow);
+
+  // Emissive strips: one along the top of the back wall, one down the left of the frame. In the
+  // shipped editor these are the brightest pixels in the room (near-white core, cyan bloom) and
+  // they are most of why the room reads as lit instead of as a wireframe box.
+  const barMaterial = (): THREE.ShaderMaterial =>
+    new THREE.ShaderMaterial({
+      uniforms: {
+        coreColor: { value: new THREE.Color(BAR_CORE) },
+        haloColor: { value: new THREE.Color(BAR_HALO) },
+        coreSize: { value: 0.05 },
+        haloSize: { value: 0.34 },
+        strength: { value: 0.85 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 coreColor;
+        uniform vec3 haloColor;
+        uniform float coreSize;
+        uniform float haloSize;
+        uniform float strength;
+        varying vec2 vUv;
+        void main() {
+          // vUv.y runs across the strip, vUv.x along it.
+          float d = abs(vUv.y - 0.5) * 2.0;
+          float core = 1.0 - smoothstep(0.0, coreSize, d);
+          float halo = 1.0 - smoothstep(coreSize, haloSize, d);
+          float ends = smoothstep(0.0, 0.10, vUv.x) * (1.0 - smoothstep(0.90, 1.0, vUv.x));
+          vec3 c = mix(haloColor, coreColor, core);
+          gl_FragColor = vec4(c, halo * ends * strength);
+        }
+      `,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthTest: false,
+      depthWrite: false,
+    });
+
+  const barTop = new THREE.Mesh(new THREE.PlaneGeometry(46, 2.4), barMaterial());
+  barTop.position.set(0, 10.0, WALL_Z + 0.06);
+  barTop.renderOrder = -22;
+  scene.add(barTop);
+
+  const barLeft = new THREE.Mesh(new THREE.PlaneGeometry(14, 2.4), barMaterial());
+  barLeft.rotation.z = Math.PI / 2;
+  barLeft.position.set(-22.5, 3.0, WALL_Z + 0.06);
+  barLeft.renderOrder = -22;
+  scene.add(barLeft);
+
+  const lightBars = [barTop, barLeft];
+
+  // Contact shadow under the rig. The screenshots show a soft dark pool at the skates, offset
+  // to the right because the key light comes from the left. Multiply blending darkens the floor
+  // instead of compositing over it, so the grid stays visible through the shadow.
+  const shadowTex = ((): THREE.Texture => {
+    const size = 128;
+    const cv = document.createElement('canvas');
+    cv.width = size;
+    cv.height = size;
+    const ctx = cv.getContext('2d')!;
+    const grad = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    grad.addColorStop(0, 'rgb(74,82,72)');
+    grad.addColorStop(0.45, 'rgb(150,158,146)');
+    grad.addColorStop(1, 'rgb(255,255,255)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+    const tex = new THREE.CanvasTexture(cv);
+    tex.colorSpace = THREE.NoColorSpace;
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    return tex;
+  })();
+  const shadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(7.4, 3.4),
+    new THREE.MeshBasicMaterial({
+      map: shadowTex,
+      blending: THREE.MultiplyBlending,
+      transparent: true,
+      depthWrite: false,
+      depthTest: false,
+    }),
+  );
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.set(1.05, FOOT_Y + 0.03, -0.6);
+  shadow.renderOrder = -9;
+  scene.add(shadow);
+
+  // Blender-style axis gizmo at the character origin: X red, Y green, Z blue.
+  const axes = new THREE.Group();
+  const addAxis = (dir: THREE.Vector3, color: number): void => {
+    const lineGeom = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), dir.clone().multiplyScalar(2.6)]);
+    const line = new THREE.Line(lineGeom, new THREE.LineBasicMaterial({ color, depthTest: false, transparent: true }));
+    line.renderOrder = 10004;
+    axes.add(line);
+    const cone = new THREE.Mesh(
+      new THREE.ConeGeometry(0.09, 0.3, 10),
+      new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true }),
+    );
+    cone.position.copy(dir.clone().multiplyScalar(2.7));
+    cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+    cone.renderOrder = 10004;
+    axes.add(cone);
+  };
+  addAxis(new THREE.Vector3(1, 0, 0), 0xff4d4d);
+  addAxis(new THREE.Vector3(0, 1, 0), 0x4dff88);
+  addAxis(new THREE.Vector3(0, 0, 1), 0x5b8dff);
+  scene.add(axes);
+
+  const boneDirection = new THREE.Group();
+  boneRoot.add(boneDirection);
+  const boneLines = new THREE.LineSegments(
+    new THREE.BufferGeometry(),
+    new THREE.LineBasicMaterial({ color: BONE_COLOR, depthTest: false, depthWrite: false, transparent: true, opacity: 0.75 }),
+  );
+  boneLines.frustumCulled = false;
+  boneLines.renderOrder = 10000;
+  boneRoot.add(boneLines);
+
+  const bonePoints = new THREE.Points(
+    new THREE.BufferGeometry(),
+    new THREE.PointsMaterial({ color: BONE_COLOR, size: 5, sizeAttenuation: false, depthTest: false, depthWrite: false, transparent: true, opacity: 0.9 }),
+  );
+  bonePoints.frustumCulled = false;
+  bonePoints.renderOrder = 10001;
+  boneRoot.add(bonePoints);
+
+  // The shipped editor renders the rig into a 256x256 target, then upscales it with nearest
+  // sampling and adds a 1-px outline. That is what keeps rotated pixel art crisp
+  // (RT_AnimationRigDetailsView, outlineEnabled/OutlineThickness/GetDynamicOutlineMaterial).
+  const PIXEL_SIZE = 256;
+  const pixelTarget = new THREE.WebGLRenderTarget(PIXEL_SIZE, PIXEL_SIZE, {
+    minFilter: THREE.NearestFilter,
+    magFilter: THREE.NearestFilter,
+    depthBuffer: true,
+    stencilBuffer: false,
+  });
+  const screenScene = new THREE.Scene();
+  const screenCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const screenMat = new THREE.ShaderMaterial({
+    uniforms: {
+      tDiffuse: { value: pixelTarget.texture },
+      // The outline is one *art* pixel wide, measured on the target, not one screen pixel. At any
+      // zoom above 1 a screen-pixel tap falls inside the same target texel, which is why the ring
+      // used to vanish: the four neighbour samples returned the centre texel.
+      screenTexel: { value: new THREE.Vector2(1 / PIXEL_SIZE, 1 / PIXEL_SIZE) },
+      outlineColor: { value: new THREE.Color(0x0b0f14) },
+      // Sprite grade. The shipped character material (M_CharacterSprite_MultiAtlas) carries
+      // ColorTransformRow1..3, which dims and cools the art towards the room while leaving the
+      // black line work untouched. Ours was passthrough, so the sprite read as clip art pasted
+      // over the backdrop. Rows are a scale+lift fit against the reference; refit from a native
+      // capture if a cleaner one turns up.
+      grade: { value: new THREE.Vector3(0.94, 0.98, 1.0) },
+      gradeLift: { value: new THREE.Vector3(3 / 255, 5 / 255, 2 / 255) },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D tDiffuse;
+      uniform vec2 screenTexel;
+      uniform vec3 outlineColor;
+      uniform vec3 grade;
+      uniform vec3 gradeLift;
+      varying vec2 vUv;
+      void main() {
+        vec4 c = texture2D(tDiffuse, vUv);
+        if (c.a < 0.5) {
+          vec4 a1 = texture2D(tDiffuse, vUv + vec2(screenTexel.x, 0.0));
+          vec4 a2 = texture2D(tDiffuse, vUv - vec2(screenTexel.x, 0.0));
+          vec4 a3 = texture2D(tDiffuse, vUv + vec2(0.0, screenTexel.y));
+          vec4 a4 = texture2D(tDiffuse, vUv - vec2(0.0, screenTexel.y));
+          float n = a1.a + a2.a + a3.a + a4.a;
+          if (n <= 0.0) discard;
+          // Dynamic outline (GetDynamicOutlineMaterial): the ring takes the neighbouring
+          // sprite colour darkened, not one flat colour.
+          vec3 sum = a1.rgb * a1.a + a2.rgb * a2.a + a3.rgb * a3.a + a4.rgb * a4.a;
+          gl_FragColor = vec4(mix(outlineColor, sum / n * 0.34, 0.85), 1.0);
+          return;
+        }
+        gl_FragColor = vec4(c.rgb * grade + gradeLift, c.a);
+      }
+    `,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const screenQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), screenMat);
+  screenQuad.frustumCulled = false;
+  screenScene.add(screenQuad);
+
+  // Art-resolution pass for the tilted views. Rendering the scene at one texel per art pixel and then
+  // upscaling with nearest sampling is what keeps the pixel-art look in 3D; drawing straight to a
+  // device-resolution canvas turns every art pixel into a resampled smear. The target covers the whole
+  // viewport, so nothing is cropped the way the old fixed 26-unit square was.
+  const quantTarget = new THREE.WebGLRenderTarget(1, 1, {
+    minFilter: THREE.NearestFilter,
+    magFilter: THREE.NearestFilter,
+    depthBuffer: true,
+    stencilBuffer: false,
+  });
+  const quantScene = new THREE.Scene();
+  const quantMat = new THREE.ShaderMaterial({
+    uniforms: {
+      tDiffuse: { value: quantTarget.texture },
+      texel: { value: new THREE.Vector2(1, 1) },
+      outlineColor: { value: new THREE.Color(0x0b0f14) },
+      grade: { value: new THREE.Vector3(0.94, 0.98, 1.0) },
+      gradeLift: { value: new THREE.Vector3(3 / 255, 5 / 255, 2 / 255) },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D tDiffuse;
+      uniform vec2 texel;
+      uniform vec3 outlineColor;
+      uniform vec3 grade;
+      uniform vec3 gradeLift;
+      varying vec2 vUv;
+      void main() {
+        vec4 c = texture2D(tDiffuse, vUv);
+        if (c.a < 0.5) {
+          // One art-pixel ring, same rule as the 2D composite: the shipped sprite material carries a
+          // dynamic outline and its absence is what makes raw art read as a cutout.
+          vec4 a1 = texture2D(tDiffuse, vUv + vec2(texel.x, 0.0));
+          vec4 a2 = texture2D(tDiffuse, vUv - vec2(texel.x, 0.0));
+          vec4 a3 = texture2D(tDiffuse, vUv + vec2(0.0, texel.y));
+          vec4 a4 = texture2D(tDiffuse, vUv - vec2(0.0, texel.y));
+          float n = a1.a + a2.a + a3.a + a4.a;
+          if (n <= 0.0) discard;
+          vec3 sum = a1.rgb * a1.a + a2.rgb * a2.a + a3.rgb * a3.a + a4.rgb * a4.a;
+          gl_FragColor = vec4(mix(outlineColor, sum / n * 0.34, 0.85), 1.0);
+          return;
+        }
+        gl_FragColor = vec4(c.rgb * grade + gradeLift, 1.0);
+      }
+    `,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const quantQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), quantMat);
+  quantQuad.frustumCulled = false;
+  quantScene.add(quantQuad);
+
+  // Room pass target. Rendering the room at 2x and letting the GPU filter it down is what gives
+  // the grid its antialiased weight (the game's lines are 5 px soft bands, not 1 px hairlines).
+  const roomTarget = new THREE.WebGLRenderTarget(1, 1, {
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    depthBuffer: true,
+    stencilBuffer: false,
+  });
+  const roomScene = new THREE.Scene();
+  const roomQuad = new THREE.Mesh(
+    new THREE.PlaneGeometry(2, 2),
+    new THREE.ShaderMaterial({
+      uniforms: { tRoom: { value: roomTarget.texture } },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D tRoom;
+        varying vec2 vUv;
+        void main() {
+          gl_FragColor = texture2D(tRoom, vUv);
+        }
+      `,
+      depthTest: false,
+      depthWrite: false,
+    }),
+  );
+  roomQuad.frustumCulled = false;
+  roomScene.add(roomQuad);
+
+  const state: StageState = {
+    renderer,
+    pixelTarget,
+    screenScene,
+    screenCam,
+    screenQuad,
+    quantTarget,
+    quantScene,
+    quantQuad,
+    roomTarget,
+    roomScene,
+    roomQuad,
+    scene,
+    spriteRoot,
+    boneRoot,
+    grids,
+    axes,
+    ortho,
+    rigCam,
+    persp,
+    sprites: new Map(),
+    boneLines,
+    bonePoints,
+    bonePick: [],
+    boneDirection,
+    raycaster: new THREE.Raycaster(),
+    pointer: new THREE.Vector2(),
+    size: { w: 1, h: 1 },
+    buffer: { w: 1, h: 1 },
+    roomSS: ROOM_SS_DEFAULT,
+    mode: '2d',
+    orbit: { yaw: 0, pitch: (-8 * Math.PI) / 180, distance: 90, target: new THREE.Vector3(0, 10, 0) },
+    canvas2d: { scale: 0, sidePx: CANVAS_PX, dxPx: 0, dyPx: 0 },
+    pxPerUnit: 0,
+    depthScale: 1,
+    depthAutoScale: 1,
+    dragging: null,
+    pointerDown: null,
+    render: () => {
+      syncCamera(state);
+      const params = typeof location !== 'undefined' ? location.search : '';
+      // Calibration view (?bare=1): the composited rig alone on the flat clear colour, so its
+      // silhouette can be measured exactly instead of guessed from a colour mask over the room.
+      const bare = params.includes('bare');
+      const room = [...grids, ...lightBars, shadow, glow] as THREE.Object3D[];
+      const overlays = [axes, boneRoot] as THREE.Object3D[];
+      // Captured before any pass mutates visibility: the restore at the end used to write
+      // `!bare` into boneRoot.visible, so the axis gate ended up reading its own output.
+      const bonesWere = boneRoot.visible;
+      const axesWere = axes.visible;
+      const spritesWereVisible = spriteRoot.visible;
+
+      if (state.mode !== '2d') {
+        // The tilted views are a real camera over a scene, so they take a supersampled-free pass with
+        // the main camera. Compositing a fixed 26-unit square here (the old path) cropped any layer
+        // that perspective moved outside the box, which is what scattered the characters in 3D.
+        //
+        // The rig goes into an art-resolution target sized to the whole viewport, then is upscaled
+        // with nearest sampling: that is what keeps every art pixel a crisp block, the same way the
+        // 2D composite does, without cropping.
+        const scale = Math.max(1, Math.min(8, Math.floor((state.pxPerUnit * CANVAS_UNITS) / CANVAS_PX)));
+        const qw = Math.max(1, Math.ceil(state.buffer.w / scale));
+        const qh = Math.max(1, Math.ceil(state.buffer.h / scale));
+        if (quantTarget.width !== qw || quantTarget.height !== qh) quantTarget.setSize(qw, qh);
+        // The outline ring is one ART pixel, not one target texel: with a target coarser than the art
+        // a single-texel tap shrinks the ring below a pixel at high zoom and stretches it along the
+        // compressed axis at an oblique yaw.
+        const artPx = (state.pxPerUnit * CANVAS_UNITS) / CANVAS_PX;
+        const ringTexels = Math.max(1, Math.round(artPx / scale));
+        (quantQuad.material as THREE.ShaderMaterial).uniforms.texel!.value.set(ringTexels / qw, ringTexels / qh);
+
+        // Room first, at device resolution, so the backdrop keeps its soft grid.
+        for (const obj of room) obj.visible = !bare;
+        spriteRoot.visible = false;
+        boneRoot.visible = false;
+        axes.visible = false;
+        renderer.setRenderTarget(roomTarget);
+        renderer.setClearColor(BG, 1);
+        renderer.clear(true, true, true);
+        renderer.render(scene, activeCamera(state));
+        renderer.setRenderTarget(null);
+        renderer.setClearColor(BG, 1);
+        renderer.clear(true, true, true);
+        renderer.render(roomScene, screenCam);
+
+        // Rig into the art-resolution target, painted in the authored stack order.
+        for (const obj of room) obj.visible = false;
+        spriteRoot.visible = true;
+        billboardSprites(state, activeCamera(state));
+        orderSpriteLayers(state);
+        renderer.setRenderTarget(quantTarget);
+        renderer.setClearColor(0x000000, 0);
+        renderer.clear(true, true, true);
+        renderer.render(scene, activeCamera(state));
+        renderer.setRenderTarget(null);
+        renderer.render(quantScene, screenCam);
+        spriteRoot.visible = false;
+
+        // Overlays last, at device resolution: bones and axes are vector gizmos, not art.
+        for (const obj of overlays) obj.visible = !bare;
+        axes.visible = !bare && axesWere && bonesWere;
+        renderer.render(scene, activeCamera(state));
+        spriteRoot.visible = spritesWereVisible;
+        return;
+      }
+
+      // 2D stays a pixel-exact composite: the rig renders into a 256 target with a face-on camera,
+      // is upscaled by an integer number of device pixels, and gets a 1-art-pixel outline.
+      const rigTargetCam: THREE.Camera = syncRigCamera(state);
+      const roomCam: THREE.Camera = state.persp;
+
+      // Pass 1: the rig alone into the 256 target.
+      for (const obj of [...room, ...overlays]) obj.visible = false;
+      spriteRoot.visible = true;
+      renderer.setRenderTarget(pixelTarget);
+      renderer.setClearColor(0x000000, 0);
+      renderer.clear(true, true, true);
+      renderer.render(scene, rigTargetCam);
+      spriteRoot.visible = false;
+
+      // Pass 2: the room into the supersampled target (never with the overlays, which are drawn
+      // once, in pass 4, with the rig camera).
+      for (const obj of room) obj.visible = !bare;
+      renderer.setRenderTarget(roomTarget);
+      renderer.setClearColor(BG, 1);
+      renderer.clear(true, true, true);
+      renderer.render(scene, roomCam);
+      renderer.setRenderTarget(null);
+
+      // Pass 3: downsample the room onto the canvas; the filtering is the antialiasing.
+      renderer.setClearColor(BG, 1);
+      renderer.clear(true, true, true);
+      renderer.render(roomScene, screenCam);
+
+      // Pass 4: the art composite over the room.
+      renderer.render(screenScene, screenCam);
+
+      // Pass 5: bone and axis overlays last, on top of the art. The composite is opaque where the
+      // rig target has alpha, so drawing them first hid every marker that fell on the character.
+      for (const obj of room) obj.visible = false;
+      for (const obj of overlays) obj.visible = !bare;
+      axes.visible = !bare && bonesWere;
+      renderer.render(scene, state.ortho);
+
+      for (const obj of room) obj.visible = !bare;
+      boneRoot.visible = !bare && bonesWere;
+      axes.visible = !bare && axesWere && bonesWere;
+      spriteRoot.visible = spritesWereVisible;
+    },
+    dispose: () => {
+      for (const e of state.sprites.values()) disposeSprite(e);
+      state.sprites.clear();
+      boneLines.geometry.dispose();
+      (boneLines.material as THREE.Material).dispose();
+      bonePoints.geometry.dispose();
+      (bonePoints.material as THREE.Material).dispose();
+      for (const m of state.bonePick) {
+        m.geometry.dispose();
+        (m.material as THREE.Material).dispose();
+      }
+      axes.traverse((o) => {
+        const mesh = o as THREE.Mesh;
+        if (mesh.geometry) mesh.geometry.dispose();
+        const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+        if (Array.isArray(mat)) mat.forEach((m) => m.dispose());
+        else mat?.dispose();
+      });
+      for (const mesh of grids) {
+        mesh.geometry.dispose();
+        (mesh.material as THREE.Material).dispose();
+      }
+      for (const bar of lightBars) {
+        bar.geometry.dispose();
+        (bar.material as THREE.Material).dispose();
+      }
+      shadow.geometry.dispose();
+      shadow.material.map?.dispose();
+      shadow.material.dispose();
+      glow.geometry.dispose();
+      glow.material.map?.dispose();
+      glow.material.dispose();
+      pixelTarget.dispose();
+      roomTarget.dispose();
+      quantTarget.dispose();
+      quantQuad.geometry.dispose();
+      (quantQuad.material as THREE.Material).dispose();
+      roomQuad.geometry.dispose();
+      (roomQuad.material as THREE.Material).dispose();
+      screenQuad.geometry.dispose();
+      (screenQuad.material as THREE.Material).dispose();
+      renderer.dispose();
+      if (renderer.domElement.parentElement === host) host.removeChild(renderer.domElement);
+    },
+  };
+
+  return state;
+}
+
+function disposeSprite(entry: SpriteEntry): void {
+  entry.mesh.geometry.dispose();
+  const material = entry.mesh.material;
+  if (Array.isArray(material)) material.forEach((m) => m.dispose());
+  else material.dispose();
+}
+
+export function activeCamera(state: StageState): THREE.Camera {
+  return state.mode === '3d' ? state.persp : state.ortho;
+}
+
+/**
+ * Paints the layers back to front for the current camera side.
+ *
+ * The layer stack is only about two rig units deep, so which side of it the camera sits on
+ * decides the order; within a layer, the far shell is drawn before the near one. Doing this
+ * on the CPU keeps the relief out of the hardware depth buffer, which is what stops a head
+ * puff from punching through the hair in front of it (the reasons are in sprites.ts).
+ */
+/**
+ * Turns every layer to face the orbit camera by yaw, keeping its pose roll.
+ *
+ * The layers are flat quads in the XY plane. Without this, orbiting to the 70-degree limit sees them
+ * almost edge-on, so the character collapses to a sliver and whole layers vanish: that is the "it
+ * disappears in 3D" report. Yaw-only billboarding keeps the cutout upright (pitch still foreshortens
+ * it, which reads as the floor tilting away) and leaves the depth offsets doing the parallax, which
+ * is what the 2.5D and 3D views are for.
+ *
+ * Lives here rather than in sprites.ts so the render loop does not import the module that imports it.
+ */
+/** Billboard mode for the tilted views. `none` leaves the planes fixed (honest foreshortening and
+ *  parallax), `yaw` only turns them horizontally, `full` faces the camera on both axes. The default
+ *  is fixed planes: forcing the cards at the camera is what made the 3D view read as cardboard, and
+ *  full billboarding removes parallax entirely. */
+function billboardMode(): 'full' | 'yaw' | 'none' {
+  const m = typeof location !== 'undefined' ? /[?&]bb=(full|yaw|none)/.exec(location.search) : null;
+  return (m?.[1] as 'full' | 'yaw' | 'none' | undefined) ?? 'none';
+}
+
+function billboardSprites(state: StageState, cam: THREE.Camera): void {
+  const mode = billboardMode();
+  if (mode === 'none') {
+    for (const entry of state.sprites.values()) {
+      for (const mesh of [entry.mesh, entry.back]) {
+        if (mesh) mesh.quaternion.copy(entry.poseQuat);
+      }
+    }
+    return;
+  }
+  const base =
+    mode === 'full'
+      ? cam.quaternion.clone()
+      : new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), state.orbit.yaw);
+  for (const entry of state.sprites.values()) {
+    for (const mesh of [entry.mesh, entry.back]) {
+      if (!mesh) continue;
+      mesh.quaternion.copy(base).multiply(entry.poseQuat);
+    }
+  }
+}
+
+function orderSpriteLayers(state: StageState): void {
+  if (state.sprites.size === 0) return;
+  // The authored stack decides, in every mode. Sorting by depth here reordered the hands (the head
+  // carries z = -0.96, so it painted behind everything and the hands flipped front to back), which is
+  // the "wrong parts in front in 3D" report. Depth still moves the layers for parallax; it does not
+  // decide who covers whom.
+  const list = [...state.sprites.values()].sort((a, b) => a.drawIndex - b.drawIndex);
+  for (let i = 0; i < list.length; i++) {
+    const entry = list[i]!;
+    entry.mesh.renderOrder = 100 + i * 2 + 1;
+    if (entry.back) entry.back.renderOrder = 100 + i * 2;
+  }
+}
+
+/** The standard 3D framing: a three-quarter view centred on the rig, at the distance the room is
+ *  built for. 3D's equivalent of Blender's numpad 1, so the camera never opens on a stray angle. */
+/** Furthest the 3D camera may back off without leaving the room: the back wall is at z = -7 and the
+ *  side walls at x = +/-25, and the walls are single sided, so passing one makes the room vanish. */
+export function maxOrbitDistance(yaw: number): number {
+  const sy = Math.abs(Math.sin(yaw));
+  const cy = Math.abs(Math.cos(yaw));
+  const sideLimit = 22 / Math.max(0.2, sy);
+  const backLimit = 40 / Math.max(0.2, cy);
+  return Math.max(MIN_ORBIT_DISTANCE, Math.min(60, sideLimit, backLimit));
+}
+
+/** Closest the orbit may come. Below ~12 units the rig camera's fov exceeds 90 degrees and the
+ *  per-layer scale across the depth stack swings by a quarter, which reads as the character
+ *  stretching rather than as zooming. */
+const MIN_ORBIT_DISTANCE = 12;
+
+export function clampOrbitDistance(yaw: number, distance: number): number {
+  return Math.max(MIN_ORBIT_DISTANCE, Math.min(maxOrbitDistance(yaw), distance));
+}
+
+export function resetOrbit(state: StageState): void {
+  state.orbit.target.set(0, ROOM_CENTER_Y + RIG_UP, 0);
+  state.orbit.yaw = (YAW_DEG * Math.PI) / 180;
+  state.orbit.pitch = (PITCH_DEG * Math.PI) / 180;
+  state.orbit.distance = 18;
+}
+
+function resetOrbit25d(state: StageState): void {
+  state.orbit.target.set(0, ROOM_CENTER_Y + RIG_UP, 0);
+  state.orbit.yaw = (YAW_25D_DEG * Math.PI) / 180;
+  state.orbit.pitch = (PITCH_25D_DEG * Math.PI) / 180;
+}
+
+/**
+ * Default 2D integer zoom, in device pixels per art pixel.
+ *
+ * Fits both axes the way the shipped editor frames the character: the character takes ~55% of the
+ * viewport height and the 256 px canvas keeps ~8% margins on the sides. Filling 87% of the height
+ * (the old rule) put the canvas 1.23x wider than the stage, so the art was cropped by construction
+ * and read as a zoomed-in debug view.
+ */
+export function defaultCanvasScale(w: number, h: number): number {
+  const param = /[?&]scale=(\d+)/.exec(typeof location !== 'undefined' ? location.search : '');
+  if (param) return Number(param[1]);
+  const byHeight = (0.6 * h) / CHAR_ART_H;
+  const byWidth = (0.82 * w) / CANVAS_PX;
+  return Math.max(MIN_CANVAS_SCALE, Math.round(Math.min(byHeight, byWidth)));
+}
+
+const clampTilt = (rad: number): number => Math.max(-MAX_TILT, Math.min(0, rad));
+const clampYaw25d = (rad: number): number => Math.max(-MAX_YAW_25D, Math.min(MAX_YAW_25D, rad));
+const clampYaw3d = (rad: number): number => Math.max(-MAX_YAW_3D, Math.min(MAX_YAW_3D, rad));
+
+/**
+ * Switches cameras without changing the apparent size of the character.
+ *
+ * Every mode is driven by one number, `pxPerUnit` at the orbit target: 2D derives it from its
+ * integer canvas scale, 2.5D from its ortho frustum and 3D from its fov and orbit distance.
+ * Converting on the way in and out is what makes 2D and 3D read as the same view (and stops
+ * the character jumping from ~69 to ~45 px per unit the moment the camera tilts).
+ */
+export function setStageMode(state: StageState, next: StageMode): void {
+  if (state.mode === next) return;
+  syncCamera(state);
+  const h = Math.max(1, state.buffer.h);
+  const ppu = state.pxPerUnit > 0 ? state.pxPerUnit : (CANVAS_PX * defaultCanvasScale(state.buffer.w, h)) / CANVAS_UNITS;
+  const prev = state.mode;
+  state.mode = next;
+  applyRoomSuperSample(state);
+
+  if (next === '2d') {
+    state.canvas2d.scale = Math.max(
+      MIN_CANVAS_SCALE,
+      Math.min(MAX_CANVAS_SCALE, Math.round((ppu * CANVAS_UNITS) / CANVAS_PX)),
+    );
+  } else if (next === '2.5d') {
+    state.pxPerUnit = ppu;
+    state.orbit.yaw = clampYaw25d(state.orbit.yaw);
+    state.orbit.pitch = clampTilt(state.orbit.pitch);
+    if (prev === '2d') resetOrbit25d(state);
+  } else {
+    state.pxPerUnit = ppu;
+    state.orbit.yaw = clampYaw3d(state.orbit.yaw);
+    state.orbit.pitch = clampTilt(state.orbit.pitch);
+    if (prev === '2d') resetOrbit(state);
+    // The distance is solved from the zoom the 2D view was showing, so the character keeps its
+    // size when the camera tilts. The bound is generous (the long lens needs ~27 units at the
+    // default 2D scale) but still respects the walls: clamping it to 20 silently magnified
+    // everything by 37%, and an unclamped 60 walks the camera out through a side wall.
+    state.orbit.distance = clampOrbitDistance(
+      state.orbit.yaw,
+      h / (2 * ppu * Math.tan((FOV_3D * Math.PI) / 360)),
+    );
+  }
+  syncCamera(state);
+}
+
+/** Face-on square-frustum camera for the rig target in 2D (see StageState.render).
+ *
+ * The frustum is the art canvas itself: 26 rig units across 256 texels, so one art pixel is
+ * exactly one target texel at every zoom level. Zoom and pan act on the composite, never on
+ * this camera â€” that is what keeps art pixels from being resampled. */
+function syncRigCamera(state: StageState): THREE.Camera {
+  const half = CANVAS_UNITS / 2;
+  const cy = ROOM_CENTER_Y + RIG_UP;
+  state.rigCam.left = -half;
+  state.rigCam.right = half;
+  state.rigCam.top = half;
+  state.rigCam.bottom = -half;
+  state.rigCam.near = -5000;
+  state.rigCam.far = 5000;
+  state.rigCam.position.set(0, cy, 500);
+  state.rigCam.up.set(0, 1, 0);
+  state.rigCam.lookAt(0, cy, 0);
+  state.rigCam.updateProjectionMatrix();
+  return state.rigCam;
+}
+
+/**
+ * Places the square rig composite on screen, snapped to whole device pixels, and records the
+ * resulting mapping so the room and the overlays can be registered to it.
+ *
+ * Everything here works in *device* pixels, not CSS pixels: the drawing buffer is device-sized,
+ * so this is what keeps one art pixel equal to one uniform block of real screen pixels on a 125%
+ * or 150% display. The CSS size of the canvas is irrelevant to the snap.
+ */
+function placeComposite(state: StageState, sidePxDev: number): void {
+  const w = Math.max(1, state.buffer.w);
+  const h = Math.max(1, state.buffer.h);
+  const canvas = state.canvas2d;
+  const sidePx = Math.max(1, Math.round(sidePxDev));
+  const leftPx = Math.round((w - sidePx) / 2);
+  const bottomPx = Math.round((h - sidePx) / 2);
+  const cx = leftPx + sidePx / 2;
+  const cy = bottomPx + sidePx / 2;
+
+  state.screenQuad.scale.set(sidePx / w, sidePx / h, 1);
+  state.screenQuad.position.set((2 * cx) / w - 1, (2 * cy) / h - 1, 0);
+
+  canvas.sidePx = sidePx;
+  canvas.dxPx = cx - w / 2;
+  canvas.dyPx = cy - h / 2;
+}
+
+/** 2D: the art canvas at an integer number of device pixels per art pixel. */
+function syncCanvas2d(state: StageState): void {
+  const canvas = state.canvas2d;
+  if (canvas.scale <= 0) canvas.scale = defaultCanvasScale(state.buffer.w, state.buffer.h);
+  const scale = Math.max(MIN_CANVAS_SCALE, Math.min(MAX_CANVAS_SCALE, Math.round(canvas.scale)));
+  canvas.scale = scale;
+  placeComposite(state, CANVAS_PX * scale);
+}
+
+function placeOrbitCamera(
+  cam: THREE.Camera,
+  orbit: { yaw: number; pitch: number; target: THREE.Vector3 },
+  distance: number,
+): void {
+  const cp = Math.cos(orbit.pitch);
+  const sp = Math.sin(orbit.pitch);
+  const cy = Math.cos(orbit.yaw);
+  const sy = Math.sin(orbit.yaw);
+  const t = orbit.target;
+  cam.position.set(t.x + sy * cp * distance, t.y - sp * distance, t.z + cy * cp * distance);
+  cam.up.set(0, 1, 0);
+  cam.lookAt(t);
+  cam.updateMatrixWorld();
+}
+
+export function syncCamera(state: StageState): void {
+  const w = Math.max(1, state.buffer.w);
+  const h = Math.max(1, state.buffer.h);
+  // Every mode renders the room into a render target, so a pixel in the grid shader is a target
+  // pixel: device pixel times the room supersample.
+  const ss = state.roomSS;
+
+  if (state.mode === '2d') {
+    // 2D is a fixed front view, Blender's numpad 1: the canvas is always centred on the character and
+    // the room sits at the shipped editor's authored angle. The orbit camera is deliberately not read
+    // here, so the view cannot come back rotated or panned.
+    syncCanvas2d(state);
+    const pxPerUnit = state.canvas2d.sidePx / CANVAS_UNITS;
+    state.pxPerUnit = pxPerUnit;
+    const worldH = h / pxPerUnit;
+    const worldW = w / pxPerUnit;
+    const camX = -state.canvas2d.dxPx / pxPerUnit;
+    const camY = ROOM_CENTER_Y + RIG_UP - state.canvas2d.dyPx / pxPerUnit;
+
+    // Orthographic view camera: pointer maths, bone picking and the overlays all use this.
+    state.ortho.left = -worldW / 2;
+    state.ortho.right = worldW / 2;
+    state.ortho.top = worldH / 2;
+    state.ortho.bottom = -worldH / 2;
+    state.ortho.near = -5000;
+    state.ortho.far = 5000;
+    state.ortho.position.set(camX, camY, 500);
+    state.ortho.up.set(0, 1, 0);
+    state.ortho.lookAt(camX, camY, 0);
+    state.ortho.updateProjectionMatrix();
+
+    // The room is a perspective view of a grid corner: its lines converge to a vanishing point, which
+    // an orthographic projection cannot reproduce. ?cam=dist,pitch overrides the fit.
+    const params = typeof location !== 'undefined' ? location.search : '';
+    const camOverride = /cam=([\d.]+),(-?[\d.]+)/.exec(params);
+    const dist = camOverride ? Number(camOverride[1]) : ROOM2D_DIST;
+    const pitch = camOverride ? (Number(camOverride[2]) * Math.PI) / 180 : ROOM2D_PITCH;
+    // fov derived from the canvas scale, so the room keeps the same pixels-per-unit.
+    const fov = (2 * Math.atan(worldH / (2 * dist)) * 180) / Math.PI;
+    state.persp.fov = fov;
+    state.persp.aspect = w / h;
+    state.persp.near = 0.1;
+    state.persp.far = 500;
+    state.persp.updateProjectionMatrix();
+    const cp2 = Math.cos(pitch);
+    const sp2 = Math.sin(pitch);
+    const cy2 = Math.cos(ROOM2D_YAW);
+    const sy2 = Math.sin(ROOM2D_YAW);
+    const tx2 = camX;
+    const ty2 = camY + (ROOM_UP - RIG_UP);
+    state.persp.position.set(tx2 + sy2 * cp2 * dist, ty2 - sp2 * dist, cy2 * cp2 * dist);
+    state.persp.up.set(0, 1, 0);
+    state.persp.lookAt(tx2, ty2, 0);
+    state.persp.updateMatrixWorld();
+  } else if (state.mode === '2.5d') {
+    // 2.5D is the game's orthographic tilt: layers stay planes and the painted depth reads as
+    // parallax. The frustum is sized in the shared pxPerUnit, so the character keeps the exact
+    // screen size it had in 2D.
+    const ppu =
+      state.pxPerUnit > 0 ? state.pxPerUnit : (CANVAS_PX * defaultCanvasScale(state.buffer.w, h)) / CANVAS_UNITS;
+    state.pxPerUnit = ppu;
+    const worldH = h / ppu;
+    const worldW = w / ppu;
+    state.ortho.left = -worldW / 2;
+    state.ortho.right = worldW / 2;
+    state.ortho.top = worldH / 2;
+    state.ortho.bottom = -worldH / 2;
+    state.ortho.near = -5000;
+    state.ortho.far = 5000;
+    state.ortho.updateProjectionMatrix();
+    placeOrbitCamera(state.ortho, state.orbit, 60);
+  } else {
+    // 3D: long lens, distance solved from the same pxPerUnit by setStageMode / the wheel.
+    state.persp.fov = FOV_3D;
+    state.persp.near = 0.1;
+    state.persp.far = 5000;
+    state.persp.aspect = w / h;
+    state.persp.updateProjectionMatrix();
+    const d = Math.max(1, state.orbit.distance);
+    placeOrbitCamera(state.persp, state.orbit, d);
+    state.pxPerUnit = h / (2 * d * Math.tan((FOV_3D * Math.PI) / 360));
+  }
+
+  // The room brightens towards the rig, so the glow is anchored on whatever the camera is looking at:
+  // in 2D that is the canvas centre, and in the tilted views it is the orbit target, so panning moves
+  // the glow with the view instead of leaving it behind at the authored origin.
+  const focus =
+    state.mode === '2d'
+      ? new THREE.Vector3(0, ROOM_CENTER_Y + RIG_UP, 0)
+      : state.orbit.target.clone();
+  const rigPoint = focus.project(state.mode === '2.5d' ? state.ortho : state.persp);
+  for (const mesh of state.grids) {
+    const mat = mesh.material as THREE.ShaderMaterial;
+    mat.uniforms.uRes!.value.set(w * ss, h * ss);
+    mat.uniforms.uCentre!.value.set(rigPoint.x * 0.5 + 0.5, rigPoint.y * 0.5 + 0.5);
+    mat.uniforms.widthPx!.value = (GRID_BAND_PX * ss) / 2;
+  }
+}
+
+/** Room supersampling depends on the mode: 2D renders only the room into that target and wants the
+ *  downsample for smooth grid lines, while the tilted views render the whole scene into it and must
+ *  stay at 1x or the downsample turns every art pixel into a soft gradient. */
+export function applyRoomSuperSample(state: StageState): void {
+  const edge = Math.max(state.buffer.w, state.buffer.h);
+  const maxSS = Math.max(1, Math.floor(ROOM_SS_MAX_EDGE / Math.max(1, edge)));
+  state.roomSS = state.mode === '2d' ? Math.max(1, Math.min(roomSS(), maxSS)) : 1;
+  state.roomTarget.setSize(
+    Math.max(1, Math.round(state.buffer.w * state.roomSS)),
+    Math.max(1, Math.round(state.buffer.h * state.roomSS)),
+  );
+}
+
+export function resizeStage(state: StageState, w: number, h: number): void {
+  if (w <= 0 || h <= 0) return;
+  state.size = { w, h };
+  state.renderer.setSize(w, h, false);
+  // The buffer is device sized; every camera and the 2D snap work in these units.
+  const buf = state.renderer.getDrawingBufferSize(new THREE.Vector2());
+  state.buffer = { w: Math.max(1, Math.round(buf.x)), h: Math.max(1, Math.round(buf.y)) };
+  // Pin the CSS box to the exact device size. `width: 100%` rounds to a CSS pixel that may not be a
+  // whole number of device pixels (1270 css x 1.25 = 1587.5), and the compositor then resamples the
+  // canvas, which is enough to put a blended 1 px seam through every art pixel block.
+  const dpr = state.renderer.getPixelRatio();
+  state.renderer.domElement.style.width = `${state.buffer.w / dpr}px`;
+  state.renderer.domElement.style.height = `${state.buffer.h / dpr}px`;
+  // Room supersampling is capped by the largest edge the GPU should be asked for, so a HiDPI viewport
+  // does not allocate an 8K buffer for a static backdrop.
+  applyRoomSuperSample(state);
+  syncCamera(state);
+}
+
+export function disposeStage(state: StageState): void {
+  state.dispose();
+}
+
+export function textureKey(entry: TextureEntry, atlasIndex: number): string {
+  return `${atlasIndex}:${entry.x}:${entry.y}:${entry.w}:${entry.h}`;
+}
+
+
+
+
+
+
+
