@@ -251,6 +251,66 @@ for (let y = 0; y < H; y++) {
 console.log(`blade coverage: ours ${bladeOurs} art px  shipped ${bladeShip} art px`);
 console.log(`mean |luminance| difference ${(lumDiff / (W * H)).toFixed(1)} of 255`);
 
+/**
+ * Figure = bright art plus the dark pixels hugging it, i.e. the drawn silhouette including its outline.
+ * Comparing the figure's size with the bright box on both sides tells outline placement apart from a
+ * genuinely smaller drawing: an outline drawn outside widens the figure past the bright mask, one drawn
+ * inside leaves the figure the size of the art and shrinks the bright mask instead.
+ */
+function figureBox(m) {
+  const dark = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) dark[y * W + x] = m.lum[y * W + x] < 90 ? 1 : 0;
+  }
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -1;
+  let y1 = -1;
+  let pixels = 0;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      if (!m.art[y * W + x]) continue;
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+          const j = ny * W + nx;
+          if (!m.art[j] && !dark[j]) continue;
+          if (m.art[j]) continue;
+          pixels++;
+          x0 = Math.min(x0, nx);
+          x1 = Math.max(x1, nx);
+          y0 = Math.min(y0, ny);
+          y1 = Math.max(y1, ny);
+        }
+      }
+      x0 = Math.min(x0, x);
+      x1 = Math.max(x1, x);
+      y0 = Math.min(y0, y);
+      y1 = Math.max(y1, y);
+    }
+  }
+  return { w: x1 - x0 + 1, h: y1 - y0 + 1, ring: pixels };
+}
+const figOurs = figureBox(a);
+const figShip = figureBox(s);
+const brightBox = (m) => {
+  let x0 = Infinity;
+  let x1 = -1;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      if (!m.art[y * W + x]) continue;
+      x0 = Math.min(x0, x);
+      x1 = Math.max(x1, x);
+    }
+  }
+  return x1 - x0 + 1;
+};
+console.log(
+  `bright width: ours ${brightBox(a)}  shipped ${brightBox(s)} art px   figure width: ours ${figOurs.w}  shipped ${figShip.w}   dark ring px: ours ${figOurs.ring}  shipped ${figShip.ring}`,
+);
+
 // Overlap map: green = both, red = ours only, blue = shipped only, dark = neither.
 const zoom = 5;
 const pad = 8;

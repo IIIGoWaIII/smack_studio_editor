@@ -36,7 +36,6 @@ function warmBox(png) {
       const r = png.data[i];
       const g = png.data[i + 1];
       const b = png.data[i + 2];
-      // Warm art (skin, hair, metal) against the cool grid room, minus the white grid lines.
       // Warm art (skin, hair, metal) against the cool room, excluding the white grid lines, the pale
       // bone blades and the saturated editor axis gizmo (its red arm reads as warm skin otherwise).
       const warm =
@@ -54,6 +53,7 @@ function warmBox(png) {
     }
   }
   if (x1 < x0) return { x0: 0, y0: 0, w: png.width, h: png.height };
+  // Same sparse-edge trim as measure-art-box.mjs: ignore antialiasing, keep the silhouette.
   return { x0, y0, w: x1 - x0 + 1, h: y1 - y0 + 1, n };
 }
 

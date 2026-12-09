@@ -705,6 +705,10 @@ export function createStage(host: HTMLDivElement): StageState {
       tDiffuse: { value: quantTarget.texture },
       texel: { value: new THREE.Vector2(1, 1) },
       outlineColor: { value: new THREE.Color(0x0b0f14) },
+      // The shipped 3D view draws no dynamic outline: its sprites already carry their own black line
+      // work, and measured at one pixel per art pixel its dark-pixel count is 11651 against 11670 for
+      // ours with the ring off, versus 13882 with it on. `?outline=1` forces it back for comparison.
+      outlineOn: { value: /[?&]outline=1/.test(typeof location !== 'undefined' ? location.search : '') ? 1 : 0 },
       grade: { value: new THREE.Vector3(0.94, 0.98, 1.0) },
       gradeLift: { value: new THREE.Vector3(3 / 255, 5 / 255, 2 / 255) },
     },
@@ -719,12 +723,14 @@ export function createStage(host: HTMLDivElement): StageState {
       uniform sampler2D tDiffuse;
       uniform vec2 texel;
       uniform vec3 outlineColor;
+      uniform float outlineOn;
       uniform vec3 grade;
       uniform vec3 gradeLift;
       varying vec2 vUv;
       void main() {
         vec4 c = texture2D(tDiffuse, vUv);
         if (c.a < 0.5) {
+          if (outlineOn < 0.5) discard;
           // One art-pixel ring, same rule as the 2D composite: the shipped sprite material carries a
           // dynamic outline and its absence is what makes raw art read as a cutout.
           vec4 a1 = texture2D(tDiffuse, vUv + vec2(texel.x, 0.0));
