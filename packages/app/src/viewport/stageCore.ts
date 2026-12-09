@@ -93,6 +93,8 @@ export interface StageState {
   depthScale: number;
   /** Per-frame normalisation so every character's whole stack spans the same small depth budget. */
   depthAutoScale: number;
+  /** Hue rotation applied to the room's grid colours, in degrees. */
+  gridHue: number;
   dragging: null | { kind: 'pan' | 'orbit'; x: number; y: number; button: number };
   pointerDown: { x: number; y: number } | null;
   render: () => void;
@@ -392,6 +394,8 @@ export function createStage(host: HTMLDivElement): StageState {
     AXIS_Y,
     ROOM_FLOOR,
   );
+  ground.userData.baseColor = ROOM_FLOOR;
+  ground.userData.lineColor = ROOM_LINE;
   ground.renderOrder = -12;
   scene.add(ground);
 
@@ -405,6 +409,8 @@ export function createStage(host: HTMLDivElement): StageState {
     AXIS_Z,
     ROOM_WALL,
   );
+  wall.userData.baseColor = ROOM_WALL;
+  wall.userData.lineColor = ROOM_LINE;
   wall.renderOrder = -31;
   scene.add(wall);
 
@@ -422,6 +428,8 @@ export function createStage(host: HTMLDivElement): StageState {
     AXIS_Z,
     ROOM_WALL,
   );
+  wallLeft.userData.baseColor = ROOM_WALL;
+  wallLeft.userData.lineColor = ROOM_LINE;
   wallLeft.renderOrder = -31;
   scene.add(wallLeft);
 
@@ -435,6 +443,8 @@ export function createStage(host: HTMLDivElement): StageState {
     AXIS_Z,
     ROOM_WALL,
   );
+  wallRight.userData.baseColor = ROOM_WALL;
+  wallRight.userData.lineColor = ROOM_LINE;
   wallRight.renderOrder = -31;
   scene.add(wallRight);
 
@@ -808,6 +818,7 @@ export function createStage(host: HTMLDivElement): StageState {
     pxPerUnit: 0,
     depthScale: 1,
     depthAutoScale: 1,
+    gridHue: 0,
     dragging: null,
     pointerDown: null,
     render: () => {
@@ -1058,9 +1069,10 @@ function updateBoneBlades(state: StageState, cam: THREE.Camera): void {
   };
 
   for (const seg of state.boneSegments) {
-    // Dark rim first, then the pale blade inside it: the shipped gizmo is outlined like the art.
-    bladeQuad(seg.head, seg.tail, 0.165, 0.055, RIM);
-    bladeQuad(seg.head, seg.tail, 0.115, 0.012, seg.color);
+    // Dark rim first, then the pale blade inside it: the shipped gizmo is outlined like the art. The
+    // blade is about a third of the bone's length across at the head and tapers to a point.
+    bladeQuad(seg.head, seg.tail, 0.21, 0.07, RIM);
+    bladeQuad(seg.head, seg.tail, 0.15, 0.015, seg.color);
     // Joint disc, a camera-facing square at the head.
     const r = 0.075;
     quad(
@@ -1078,6 +1090,29 @@ function updateBoneBlades(state: StageState, cam: THREE.Camera): void {
   geom.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   blade.geometry = geom;
   blade.visible = state.boneRoot.visible && state.boneSegments.length > 0;
+}
+
+/** Rotate the room's grid hue, like the shipped editor's grid hue-shift setting. The base colours are
+ *  the fitted teal pair, so 0 leaves the calibrated look untouched. */
+export function applyGridHue(state: StageState, degrees: number): void {
+  state.gridHue = degrees;
+  const shift = (degrees % 360) / 360;
+  const base = new THREE.Color();
+  const line = new THREE.Color();
+  const hsl = { h: 0, s: 0, l: 0 };
+  for (const mesh of state.grids) {
+    const mat = mesh.material as THREE.ShaderMaterial;
+    const baseHex = mesh.userData.baseColor as number | undefined;
+    if (baseHex === undefined) continue;
+    base.setHex(baseHex);
+    base.getHSL(hsl);
+    base.setHSL((hsl.h + shift + 1) % 1, hsl.s, hsl.l);
+    line.setHex(mesh.userData.lineColor as number);
+    line.getHSL(hsl);
+    line.setHSL((hsl.h + shift + 1) % 1, hsl.s, hsl.l);
+    (mat.uniforms.baseColor!.value as THREE.Color).copy(base);
+    (mat.uniforms.lineColor!.value as THREE.Color).copy(line);
+  }
 }
 
 function orderSpriteLayers(state: StageState, cam: THREE.Camera): void {

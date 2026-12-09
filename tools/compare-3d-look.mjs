@@ -16,6 +16,7 @@ import { PNG } from 'pngjs';
 
 const args = process.argv.slice(2);
 const APP = process.env.SMACK_APP_URL ?? 'http://localhost:5274/';
+const PITCH = Number(process.env.SMACK_PITCH ?? -8);
 const TILE_W = 420;
 const TILE_H = 560;
 
@@ -28,6 +29,7 @@ function warmBox(png) {
   let y0 = 1e9;
   let x1 = -1;
   let y1 = -1;
+  let n = 0;
   for (let y = ry0; y < ry1; y++) {
     for (let x = rx0; x < rx1; x++) {
       const i = (y * png.width + x) * 4;
@@ -37,6 +39,7 @@ function warmBox(png) {
       // Warm art (skin, hair, metal) against the cool grid room, minus the white grid lines.
       const warm = r > 120 && r - b > 30 && r - g > 10 && !(r > 225 && g > 225 && b > 215);
       if (!warm) continue;
+      n++;
       if (x < x0) x0 = x;
       if (x > x1) x1 = x;
       if (y < y0) y0 = y;
@@ -44,7 +47,7 @@ function warmBox(png) {
     }
   }
   if (x1 < x0) return { x0: 0, y0: 0, w: png.width, h: png.height };
-  return { x0, y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+  return { x0, y0, w: x1 - x0 + 1, h: y1 - y0 + 1, n };
 }
 
 function tile(png) {
@@ -121,7 +124,7 @@ async function capture(yaw) {
       const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === '3d');
       if (b && s.mode !== '3d') { b.click(); await wait(500); }
       s.orbit.yaw = ${yaw} * Math.PI / 180;
-      s.orbit.pitch = -8 * Math.PI / 180;
+      s.orbit.pitch = ${PITCH} * Math.PI / 180;
       s.orbit.distance = 30;
       s.render();
       await wait(150);
@@ -179,8 +182,12 @@ for (const p of pairs) {
   }
   const rb = p.ref ? warmBox(p.ref) : null;
   const ob = warmBox(p.ours);
-  const refText = rb ? `shipped w/h ${(rb.w / rb.h).toFixed(3)}   ` : '';
-  console.log(`yaw ${String(p.yaw).padStart(2)}  ${refText}ours w/h ${(ob.w / ob.h).toFixed(3)}`);
+  const refText = rb
+    ? `shipped ${rb.w}x${rb.h} px ${rb.n} art px w/h ${(rb.w / rb.h).toFixed(3)}   `
+    : '';
+  console.log(
+    `yaw ${String(p.yaw).padStart(2)}  ${refText}ours ${ob.w}x${ob.h} px ${ob.n} art px w/h ${(ob.w / ob.h).toFixed(3)}`,
+  );
 }
 writeFileSync(out, PNG.sync.write(sheet));
 console.log(`wrote ${out}`);

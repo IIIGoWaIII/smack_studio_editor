@@ -72,7 +72,9 @@ export function App() {
   // views scale the whole spread (0 = one flat stack, 1 = full authored depth); the default keeps the
   // worst drift around 1.7 art px at the 55-degree yaw limit, and the slider goes to 1 for the full
   // parallax.
-  const [depth, setDepth] = useState(0.4);
+  const [depth, setDepth] = useState(1);
+  /** Hue rotation on the room's grid, like the shipped editor's CharacterEditorGridHueShift. */
+  const [gridHue, setGridHue] = useState(Number(initialParams.get('hue') ?? 0));
   const [tx, setTx] = useState<Transform | null>(null);
   // The gesture math reads the ref, the HUD reads the state: state updates land a frame late,
   // which would let an event queued right after a cancel edit the cancelled pose again.
@@ -456,6 +458,7 @@ export function App() {
             showDepthDebug={showDepth}
             relief={relief}
             depth={depth}
+            gridHue={gridHue}
             selectedBone={pickedBone}
             onSelectBone={onPickBone}
             onCancelEdit={() => {
@@ -521,6 +524,19 @@ export function App() {
                       style={{ width: 90 }}
                     />
                     <span className="mono muted">{relief.toFixed(2)}</span>
+                  </label>
+                  <label className="check" title="Hue rotation for the room grid, like the shipped editor's grid hue shift. 0 is the fitted teal; the shipped editor's own captures show the same room tinted pink, purple and yellow.">
+                    grid
+                    <input
+                      type="range"
+                      min={0}
+                      max={360}
+                      step={5}
+                      value={gridHue}
+                      onChange={(e) => setGridHue(Number(e.target.value))}
+                      style={{ width: 80 }}
+                    />
+                    <span className="mono muted">{gridHue}°</span>
                   </label>
                 </>
               )}

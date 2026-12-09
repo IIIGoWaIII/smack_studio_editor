@@ -2,7 +2,7 @@
 import { useEffect, useRef } from 'react';
 import type { Texture } from 'three';
 import type { FrameDraw, TextureIndex } from '@smack/core';
-import { createStage, disposeStage, resizeStage, setStageMode, clampOrbitDistance, MAX_TILT, MAX_YAW_25D, MAX_YAW_3D, MAX_CANVAS_SCALE, MIN_CANVAS_SCALE, type StageMode } from './stageCore';
+import { createStage, disposeStage, resizeStage, setStageMode, clampOrbitDistance, applyGridHue, MAX_TILT, MAX_YAW_25D, MAX_YAW_3D, MAX_CANVAS_SCALE, MIN_CANVAS_SCALE, type StageMode } from './stageCore';
 import { applyRelief, rebuildSprites } from './sprites';
 import { rebuildBones, pickBone } from './bones';
 
@@ -19,6 +19,9 @@ export interface StageProps {
   relief?: number;
   /** Display multiplier on the depth axis for the tilted views (1 = authored depthOffset/bone z). */
   depth?: number;
+  /** Hue rotation for the room grid, in degrees (0 = the fitted teal). The shipped editor exposes the
+   *  same shift as a setting, which is why its captures come in pink, purple and yellow variants. */
+  gridHue?: number;
   selectedBone?: number | null;
   onSelectBone?: (boneIndex: number | null) => void;
   /** Right pointer-down inside the viewport, before any camera gesture. Return true to consume
@@ -233,6 +236,14 @@ export function Stage(props: StageProps): ReactElement {
     applyRelief(state, props.relief ?? 1);
     state.render();
   }, [props.relief]);
+
+  useEffect(() => {
+    const state = stateRef.current;
+    if (!state) return;
+    // Grid hue is a colour uniform on the room materials, like the shipped grid hue-shift setting.
+    applyGridHue(state, props.gridHue ?? 0);
+    state.render();
+  }, [props.gridHue]);
 
   return (
     <div
