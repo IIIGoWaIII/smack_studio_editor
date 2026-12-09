@@ -146,8 +146,12 @@ Rules that keep the stack readable:
 - Orbit is clamped to 35 degrees of pitch and 88 of yaw. The shipped 3D camera goes round to nearly
   side-on (its reference captures reach ~64 degrees and keep going), so the yaw stop is where the
   cards are effectively edge-on rather than at 55.
+- **The 3D view frames the character like the shipped one**: the orbit distance is solved from the 2D
+  zoom and then pulled in by 0.8, so the character fills 58% of the viewport height, which is what the
+  shipped capture measures. Inheriting the 2D zoom left it at 53%.
 - The bone overlay is drawn as the shipped gizmo does: a pale tapered blade with a dark rim and a disc
-  at the joint, rebuilt in the camera plane every frame so it always faces the viewer.
+  at the joint, rebuilt in the camera plane every frame. Blade width is fitted, not guessed: the
+  shipped gizmo covers 249 art px on Ari Idle 0, and ours covers 223.
 
 ## World axes
 

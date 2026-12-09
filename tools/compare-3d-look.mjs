@@ -132,7 +132,7 @@ async function capture(yaw) {
       if (b && s.mode !== '3d') { b.click(); await wait(500); }
       s.orbit.yaw = ${yaw} * Math.PI / 180;
       s.orbit.pitch = ${PITCH} * Math.PI / 180;
-      s.orbit.distance = 30;
+      // Distance is left to the editor's own 3D framing, which is what the shipped captures show.
       s.render();
       await wait(150);
       s.render();

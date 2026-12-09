@@ -73,7 +73,9 @@ try {
     s.orbit.pitch = 0;
     // Match the shipped capture's pixel scale (about 7.44 device px per art px at the 30 degree lens),
     // solved from this viewport so the whole character fits.
-    const targetPpu = 7.44 * 256 / 26;
+    // Exactly 7 device px per art px, so the quant pass renders one target texel per art pixel
+    // (scale is an integer) and both captures are resampled to 1 px/art px from the same grid.
+    const targetPpu = 7 * 256 / 26;
     s.orbit.distance = s.buffer.h / (2 * targetPpu * Math.tan(15 * Math.PI / 180));
     const boxes = [...document.querySelectorAll('label.check')];
     const bones = boxes.find((l) => l.textContent.trim().startsWith('bones'));

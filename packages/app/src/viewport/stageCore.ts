@@ -1241,9 +1241,14 @@ export function setStageMode(state: StageState, next: StageMode): void {
     // size when the camera tilts. The bound is generous (the long lens needs ~27 units at the
     // default 2D scale) but still respects the walls: clamping it to 20 silently magnified
     // everything by 37%, and an unclamped 60 walks the camera out through a side wall.
+    //
+    // The 0.8 factor frames the character the way the shipped editor's 3D camera does: measured on
+    // its own capture, the character fills 58% of the viewport height, against 53% when the 3D view simply inherits
+    // the 2D zoom. Framing matters beyond taste here, because the closer camera is
+    // what gives the off-axis art the same perspective squash the shipped captures show.
     state.orbit.distance = clampOrbitDistance(
       state.orbit.yaw,
-      h / (2 * ppu * Math.tan((FOV_3D * Math.PI) / 360)),
+      (0.8 * h) / (2 * ppu * Math.tan((FOV_3D * Math.PI) / 360)),
     );
   }
   syncCamera(state);
