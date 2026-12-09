@@ -30,7 +30,9 @@ const chrome = spawn(CHROME, [
   '--window-size=1600,1200', '--disable-gpu', '--enable-unsafe-swiftshader', 'about:blank',
 ], { stdio: 'ignore' });
 
-/** Opaque-ish art: anything clearly brighter than the dark outline. */
+/** Opaque-ish art: brightness above the room's mid tones. The room must be at the same hue on both
+ *  sides for this to be clean, so the tool is run with `?hue=0` (its fitted teal) for the numbers; the
+ *  editor's default hue matches the shipped capture for looks, not for this measurement. */
 const isArt = (r, g, b) => r + g + b > 210;
 /** The editor's pale-blue bone blade, and nothing else in either capture. */
 const isBlade = (r, g, b) => b > r + 8 && b > 170 && g > 170 && r > 120;
@@ -102,21 +104,38 @@ try {
 
 const shipped = PNG.sync.read(readFileSync(shippedFile));
 
-/** Crop to the art box and resample to `h` rows (one row per art pixel). */
+/** Crop to the art box and resample to `h` rows (one row per art pixel) by averaging every source pixel
+ *  that falls in the cell. Nearest sampling made the comparison phase-sensitive: our capture is at a
+ *  different zoom from the shipped one, so each side picked a different art pixel on the same row and
+ *  the diff came out as uniform edge noise instead of content. */
 function toArtPx(png, outH, tag) {
   const box = artBox(png);
   const scale = box.h / outH;
   const w = Math.round(box.w / scale);
   const dst = new PNG({ width: w, height: outH });
   for (let y = 0; y < outH; y++) {
+    const sy0 = box.y0 + y * scale;
+    const sy1 = sy0 + scale;
     for (let x = 0; x < w; x++) {
-      const sx = Math.min(png.width - 1, Math.round(box.x0 + (x + 0.5) * scale));
-      const sy = Math.min(png.height - 1, Math.round(box.y0 + (y + 0.5) * scale));
-      const si = (sy * png.width + sx) * 4;
+      const sx0 = box.x0 + x * scale;
+      const sx1 = sx0 + scale;
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let n = 0;
+      for (let py = Math.floor(sy0); py < Math.min(png.height, Math.ceil(sy1)); py++) {
+        for (let px = Math.floor(sx0); px < Math.min(png.width, Math.ceil(sx1)); px++) {
+          const i = (py * png.width + px) * 4;
+          r += png.data[i];
+          g += png.data[i + 1];
+          b += png.data[i + 2];
+          n++;
+        }
+      }
       const di = (y * w + x) * 4;
-      dst.data[di] = png.data[si];
-      dst.data[di + 1] = png.data[si + 1];
-      dst.data[di + 2] = png.data[si + 2];
+      dst.data[di] = n ? Math.round(r / n) : 0;
+      dst.data[di + 1] = n ? Math.round(g / n) : 0;
+      dst.data[di + 2] = n ? Math.round(b / n) : 0;
       dst.data[di + 3] = 255;
     }
   }
@@ -152,16 +171,42 @@ const masks = (png) => {
 const a = masks(oursArt);
 const s = masks(shipArt);
 
-/** Blade mask for a capture, over the same art box the art comparison uses. */
+/** Blade mask for a capture, over the same art box the art comparison uses. Blades are only counted
+ *  near the character: after the room's hue shifted, pale room highlights satisfied the blade colour
+ *  test and doubled the count. */
 function masksFor(png) {
   const box = artBox(png);
   const out = new Uint8Array(oursArt.width * H);
+  const art = new Uint8Array(oursArt.width * H);
+  const sample = (x, y) => {
+    const px = Math.min(png.width - 1, Math.round(box.x0 + (x + 0.5) * (box.w / oursArt.width)));
+    const py = Math.min(png.height - 1, Math.round(box.y0 + (y + 0.5) * (box.h / H)));
+    const i = (py * png.width + px) * 4;
+    return [png.data[i], png.data[i + 1], png.data[i + 2]];
+  };
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < oursArt.width; x++) {
-      const px = Math.min(png.width - 1, Math.round(box.x0 + (x + 0.5) * (box.w / oursArt.width)));
-      const py = Math.min(png.height - 1, Math.round(box.y0 + (y + 0.5) * (box.h / H)));
-      const i = (py * png.width + px) * 4;
-      out[y * oursArt.width + x] = isBlade(png.data[i], png.data[i + 1], png.data[i + 2]) ? 1 : 0;
+      const [r, g, b] = sample(x, y);
+      art[y * oursArt.width + x] = isArt(r, g, b) ? 1 : 0;
+    }
+  }
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < oursArt.width; x++) {
+      const [r, g, b] = sample(x, y);
+      if (!isBlade(r, g, b)) continue;
+      let near = false;
+      for (let dy = -2; dy <= 2 && !near; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= oursArt.width || ny >= H) continue;
+          if (art[ny * oursArt.width + nx]) {
+            near = true;
+            break;
+          }
+        }
+      }
+      out[y * oursArt.width + x] = near ? 1 : 0;
     }
   }
   return out;
@@ -310,6 +355,46 @@ const brightBox = (m) => {
 console.log(
   `bright width: ours ${brightBox(a)}  shipped ${brightBox(s)} art px   figure width: ours ${figOurs.w}  shipped ${figShip.w}   dark ring px: ours ${figOurs.ring}  shipped ${figShip.ring}`,
 );
+
+// Per-region attribution: 8x8 art-pixel blocks, worst first, so a mismatch points at a body part
+// instead of hiding inside one IoU number.
+{
+  const BS = 8;
+  const rows = Math.ceil(H / BS);
+  const cols = Math.ceil(W / BS);
+  const blocks = [];
+  for (let by = 0; by < rows; by++) {
+    for (let bx = 0; bx < cols; bx++) {
+      let differ = 0;
+      let maskOnly = 0;
+      let sum = 0;
+      let count = 0;
+      for (let y = by * BS; y < Math.min(H, (by + 1) * BS); y++) {
+        for (let x = bx * BS; x < Math.min(W, (bx + 1) * BS); x++) {
+          const j = y * W + x;
+          const oi = (y + bestDy) * W + (x + bestDx);
+          const inOurs = x + bestDx >= 0 && x + bestDx < oursArt.width && y + bestDy >= 0 && y + bestDy < H && a.art[oi];
+          if (Boolean(inOurs) !== Boolean(s.art[j])) maskOnly++;
+          const d = Math.abs(a.lum[oi] - s.lum[j]);
+          sum += d;
+          count++;
+          if (d > 60) differ++;
+        }
+      }
+      blocks.push({ bx, by, differ, maskOnly, mean: sum / Math.max(1, count) });
+    }
+  }
+  const zone = (by) => (by <= 1 ? 'head' : by <= 4 ? 'upper body' : by <= 7 ? 'torso' : 'legs/feet');
+  blocks.sort((p, q) => q.differ - p.differ);
+  console.log('worst 8x8 art-pixel blocks (block col,row from the top-left of the art box):');
+  for (const b of blocks.slice(0, 6)) {
+    console.log(
+      `  col ${String(b.bx).padStart(2)} row ${String(b.by).padStart(2)} (${zone(b.by).padEnd(10)}) differs ${String(b.differ).padStart(3)} px  mask-only ${String(b.maskOnly).padStart(3)}  mean |dL| ${b.mean.toFixed(0)}`,
+    );
+  }
+  const total = blocks.reduce((acc, b) => acc + b.differ, 0);
+  console.log(`  total differing pixels ${total} of ${W * H}`);
+}
 
 // Overlap map: green = both, red = ours only, blue = shipped only, dark = neither.
 const zoom = 5;

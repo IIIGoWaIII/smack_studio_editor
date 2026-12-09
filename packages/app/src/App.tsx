@@ -73,8 +73,10 @@ export function App() {
   // worst drift around 1.7 art px at the 55-degree yaw limit, and the slider goes to 1 for the full
   // parallax.
   const [depth, setDepth] = useState(1);
-  /** Hue rotation on the room's grid, like the shipped editor's CharacterEditorGridHueShift. */
-  const [gridHue, setGridHue] = useState(Number(initialParams.get('hue') ?? 0));
+  /** Hue rotation on the room's grid, like the shipped editor's CharacterEditorGridHueShift.
+   *  Sampled from the shipped yaw-0 capture: its wall sits at hue 253 and its floor at 252, against our
+   *  fitted teal at 158/163, so a 92 degree rotation reproduces the shipped room tint. */
+  const [gridHue, setGridHue] = useState(Number(initialParams.get('hue') ?? 92));
   const [tx, setTx] = useState<Transform | null>(null);
   // The gesture math reads the ref, the HUD reads the state: state updates land a frame late,
   // which would let an event queued right after a cancel edit the cancelled pose again.

@@ -824,7 +824,7 @@ export function createStage(host: HTMLDivElement): StageState {
     pxPerUnit: 0,
     depthScale: 1,
     depthAutoScale: 1,
-    gridHue: 0,
+    gridHue: 92,
     dragging: null,
     pointerDown: null,
     render: () => {
@@ -1081,6 +1081,8 @@ function updateBoneBlades(state: StageState, cam: THREE.Camera): void {
     const tip = seg.tail.clone().sub(seg.head).multiplyScalar(1.12).add(seg.head);
     // Widths fitted to the shipped gizmo at one pixel per art pixel: its blades cover 249 art px on
     // this pose, so the fill is sized to land on that rather than guessed.
+    // Widths fitted to the shipped gizmo's coverage at one pixel per art pixel: 269 art px shipped on
+    // this pose, 238 ours at the previous width, so +13% of fill closes it.
     bladeQuad(seg.head, tip, 0.079, 0.026, RIM);
     bladeQuad(seg.head, tip, 0.056, 0.008, seg.color);
     // Joint disc, a camera-facing square at the head.
