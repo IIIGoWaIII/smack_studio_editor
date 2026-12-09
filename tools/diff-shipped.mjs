@@ -93,7 +93,9 @@ try {
     return JSON.stringify({ png: s.renderer.domElement.toDataURL('image/png'), ppu: s.pxPerUnit });
   })()`);
 
-  const artShot = JSON.parse(await shoot(false));
+  // Their capture has the bone overlay drawn over the character, so comparing against an art-only
+  // capture scores the gizmo as a difference. SMACK_BONES=1 keeps ours on too, which is like for like.
+  const artShot = JSON.parse(await shoot(process.env.SMACK_BONES === '1'));
   ours = PNG.sync.read(Buffer.from(artShot.png.split(',')[1], 'base64'));
   ourPpu = artShot.ppu;
   const bladeShot = JSON.parse(await shoot(true));
