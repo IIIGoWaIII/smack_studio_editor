@@ -16,7 +16,14 @@ import { artBox } from './measure-art-box.mjs';
 const shippedFile = process.argv[2];
 const out = process.argv[3] ?? 'docs/img/diff-shipped.png';
 const yaw = Number(process.argv[4] ?? 0);
-const APP = process.env.SMACK_APP_URL ?? 'http://localhost:5274/';
+const BASE = process.env.SMACK_APP_URL ?? 'http://localhost:5274/';
+// SMACK_FOV puts our camera on a different lens at the *same* pixel scale, so perspective compression
+// is scored on its own instead of being mixed into framing or zoom. Unset means the app's default
+// lens, which is what the pinned numbers above were measured with.
+const FOV = process.env.SMACK_FOV ? Number(process.env.SMACK_FOV) : null;
+const APP = FOV === null
+  ? BASE
+  : BASE + (BASE.includes('?') ? '&' : '?') + 'fov=' + FOV;
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const port = 9501;
 const profile = mkdtempSync(join(tmpdir(), 'smack-dsh-'));
@@ -74,12 +81,14 @@ try {
     if (b && s.mode !== '3d') { b.click(); await wait(500); }
     s.orbit.yaw = ${yaw} * Math.PI / 180;
     s.orbit.pitch = 0;
-    // A ppu sweep (7.0 / 7.2 / 7.44 / 7.7, see tools/README-style notes in stageCore) puts the phase
-    // uncertainty at about +/-2 IoU points per angle: yaw 0 spans 82.7-86.7, 40 spans 77.3-80.8, 64
-    // spans 65.0-68.2. 7.2 has the best mean overlap of the four, so it is the default; SMACK_PPU
-    // overrides it.
+    // A ppu sweep (7.0 / 7.2 / 7.44 / 7.7) puts the phase uncertainty at about +/-2 IoU points per
+    // angle: yaw 0 spans 82.7-86.7, 40 spans 77.3-80.8, 64 spans 65.0-68.2. 7.2 has the best mean
+    // overlap of the four, so it is the default; SMACK_PPU overrides it. SMACK_FOV puts the capture
+    // on another lens at the same pixel scale (see the lens table in docs/features/02-depth-3d-pipeline).
     const targetPpu = ${Number(process.env.SMACK_PPU ?? 7.2) * 256 / 26};
-    s.orbit.distance = s.buffer.h / (2 * targetPpu * Math.tan(15 * Math.PI / 180));
+    // Start from the app's own default lens, then correct the distance from the ppu the app actually
+    // reported, so the capture sits at targetPpu whatever lens ?fov= put us on.
+    s.orbit.distance = s.buffer.h / (2 * targetPpu * Math.tan(20 * Math.PI / 360));
     const boxes = [...document.querySelectorAll('label.check')];
     const bones = boxes.find((l) => l.textContent.trim().startsWith('bones'));
     if (bones) {
@@ -88,14 +97,16 @@ try {
     }
     await wait(250);
     s.render();
+    if (s.pxPerUnit > 0) s.orbit.distance *= s.pxPerUnit / targetPpu;
     await wait(150);
     s.render();
     return JSON.stringify({ png: s.renderer.domElement.toDataURL('image/png'), ppu: s.pxPerUnit });
   })()`);
 
-  // Their capture has the bone overlay drawn over the character, so comparing against an art-only
-  // capture scores the gizmo as a difference. SMACK_BONES=1 keeps ours on too, which is like for like.
-  const artShot = JSON.parse(await shoot(process.env.SMACK_BONES === '1'));
+  // A capture of a shipped viewport carries the bone overlay, so ours is drawn too: it is then masked
+  // out on both sides instead of being scored as an art difference. SMACK_BONES=0 renders ours without
+  // it, for a capture that has no overlay.
+  const artShot = JSON.parse(await shoot(process.env.SMACK_BONES !== '0'));
   ours = PNG.sync.read(Buffer.from(artShot.png.split(',')[1], 'base64'));
   ourPpu = artShot.ppu;
   const bladeShot = JSON.parse(await shoot(true));
@@ -179,9 +190,10 @@ const s = masks(shipArt);
  *  it must not be scored as an art difference. */
 const gizmo = (() => {
   // The pale blade is only part of the overlay: it has a dark rim, and an inside outline puts that rim on
-  // the art's own edge pixels, so a 1-px dilation leaves a ring of gizmo in the score.
-  // SMACK_GIZMO_DILATE widens the exclusion so the amount the overlay accounts for can be measured.
-  const dilate = Math.max(1, Number(process.env.SMACK_GIZMO_DILATE ?? 1));
+  // the art's own edge pixels, so a 1-px dilation leaves a ring of gizmo in the score. 2 is the
+  // justified minimum and is the default the recorded numbers use; SMACK_GIZMO_DILATE widens it further
+  // so the amount the overlay accounts for can be measured.
+  const dilate = Math.max(1, Number(process.env.SMACK_GIZMO_DILATE ?? 2));
   const g = new Uint8Array(W * H);
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {

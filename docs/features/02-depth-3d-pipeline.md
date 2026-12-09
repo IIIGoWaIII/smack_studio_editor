@@ -765,3 +765,30 @@ Consequence: the grid's line width, base colour and multiplier defaults stay unr
 line colour and band width in our render remain fitted to measurements taken from the screenshots
 (peak 252,246,204; 5-6 px band), which are consistent with a mesh grid tinted by multipliers but
 cannot be resolved further without the object walk.
+
+### The 3D lens, measured against the shipped capture
+
+The 3D view opened on a 30 degree lens, chosen so a 26-unit layer cell stays inside the frustum
+without shear. That was a framing *assumption*, and it is the one value that changes how a card
+seen at an angle is compressed across its own width without moving the silhouette's outline, so
+it was swept. `?fov=N` sets the lens and `SMACK_FOV=N` makes `tools/diff-shipped.mjs` capture on
+it at the same pixel scale (the tool corrects the orbit distance from the ppu the app reports, so
+the character's size never changes across the sweep).
+
+Silhouette IoU with the bone overlay excluded to 2 art px, and mask widths 55/39/23 x 85 on both
+sides in every cell:
+
+| lens | yaw 0 | yaw 40 | yaw 64 | mean | line work 0/40/64 (shipped 8774/7813/5428) |
+| --- | --- | --- | --- | --- | --- |
+| 30 | 85.9 | 80.4 | 68.2 | 78.2 | 8959 (+2%) / 8222 (+5%) / 5399 (-1%) |
+| 24 | 85.7 | 80.5 | 67.8 | 78.0 | 9043 (+3%) / 8363 (+7%) / 5340 (-2%) |
+| **20** | **86.2** | **81.3** | **70.0** | **79.2** | **8762 (+0%) / 8124 (+4%) / 5277 (-3%)** |
+| 14 | 86.0 | 79.7 | 66.8 | 77.5 | 8612 (-2%) / 7493 (-4%) / 5462 (+1%) |
+| 10 | 86.2 | 79.2 | 71.1 | 78.8 | 8491 (-3%) / 7527 (-4%) / 5477 (+1%) |
+
+20 degrees is the best mean and the best at 40 degrees, and it brings the front view's line work to
+within 0.1% of the shipped count. 10 is better at 64 and worse at 40, and the difference there is
+inside the +/-2 point phase uncertainty the ppu sweep measured, so the sweep does not resolve a
+lens shorter than 20. The installed build keeps its camera values in code and has no settings file
+to read them from (`SavesDir` holds only the Steam autocloud stub), so the lens is fitted from the
+captures.

@@ -142,8 +142,19 @@ export const MIN_CANVAS_SCALE = 1;
 export const MAX_CANVAS_SCALE = 24;
 /** The 3D orbit is a long lens on purpose: a 45 deg fov puts a 26-unit layer cell inside the
  *  frustum, so each cell is perspective-sheared against itself and the layers stop lining up
- *  with the 2D composite. 30 deg keeps the same framing at a distance the room is built for. */
-const FOV_3D = 30;
+ *  with the 2D composite. The default is 20 deg, measured against the shipped capture at one pixel
+ *  per art pixel and identical framing (`tools/diff-shipped.mjs` with `SMACK_FOV`), where it is the
+ *  best mean overlap of 30 / 24 / 20 / 14 / 10 and lands yaw-0 line work within 0.1%. */
+const FOV_3D = 20;
+/** The 3D lens, in degrees. `?fov=N` overrides it for measurement. The shipped editor's lens is not
+ *  documented anywhere in the install, and the lens is the one framing value that changes how a card
+ *  seen at an angle is compressed across its own width without moving the silhouette's outline, so it
+ *  has to stay measurable rather than assumed. */
+export function fov3d(): number {
+  const m = typeof location !== 'undefined' ? /[?&]fov=([\d.]+)/.exec(location.search) : null;
+  const v = m ? Number(m[1]) : FOV_3D;
+  return Number.isFinite(v) && v > 5 && v < 150 ? v : FOV_3D;
+}
 /** Default three-quarter angles for 2.5d, and the face-on default for 3d. The shipped editor's 3D
  *  camera opens square onto the character (its default 3D shots are indistinguishable from 2D apart
  *  from the room), so 3D starts at yaw 0 with the room's authored -8 degree tilt. */
@@ -320,7 +331,7 @@ export function createStage(host: HTMLDivElement): StageState {
   ortho.position.set(0, -100, 0);
   ortho.up.copy(WORLD_UP);
   ortho.lookAt(0, 0, 0);
-  const persp = new THREE.PerspectiveCamera(FOV_3D, 1, 0.1, 5000);
+  const persp = new THREE.PerspectiveCamera(fov3d(), 1, 0.1, 5000);
   persp.position.set(30, -60, 30);
   persp.up.copy(WORLD_UP);
 
@@ -1343,7 +1354,7 @@ export function setStageMode(state: StageState, next: StageMode): void {
     // what gives the off-axis art the same perspective squash the shipped captures show.
     state.orbit.distance = clampOrbitDistance(
       state.orbit.yaw,
-      (0.8 * h) / (2 * ppu * Math.tan((FOV_3D * Math.PI) / 360)),
+      (0.8 * h) / (2 * ppu * Math.tan((fov3d() * Math.PI) / 360)),
     );
   }
   syncCamera(state);
@@ -1497,14 +1508,14 @@ export function syncCamera(state: StageState): void {
     placeOrbitCamera(state.ortho, state.orbit, 60);
   } else {
     // 3D: long lens, distance solved from the same pxPerUnit by setStageMode / the wheel.
-    state.persp.fov = FOV_3D;
+    state.persp.fov = fov3d();
     state.persp.near = 0.1;
     state.persp.far = 5000;
     state.persp.aspect = w / h;
     state.persp.updateProjectionMatrix();
     const d = Math.max(1, state.orbit.distance);
     placeOrbitCamera(state.persp, state.orbit, d);
-    state.pxPerUnit = h / (2 * d * Math.tan((FOV_3D * Math.PI) / 360));
+    state.pxPerUnit = h / (2 * d * Math.tan((fov3d() * Math.PI) / 360));
   }
 
   // The room brightens towards the rig, so the glow is anchored on whatever the camera is looking at:
