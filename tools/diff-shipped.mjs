@@ -520,5 +520,54 @@ for (let j = 0; j < W * H; j++) {
   overlap.data[di + 3] = 255;
 }
 blit(overlap, pad * 3 + W * zoom * 2);
+// Sub-pixel alignment: the two captures are at different zooms, so an integer-pixel alignment may be
+// leaving a phase error that reads as a shape difference. Rescan with bilinear sampling in quarter
+// art-pixel steps; if the IoU jumps, the residual was alignment, not the art.
+if (process.env.SMACK_SUBPIXEL === '1') {
+  const bil = (arr, x, y) => {
+    const x0 = Math.floor(x);
+    const y0 = Math.floor(y);
+    const fx = x - x0;
+    const fy = y - y0;
+    if (x0 < 0 || y0 < 0 || x0 >= W - 1 || y0 >= H - 1) return 0;
+    const v = (xx, yy) => arr[yy * W + xx];
+    return (
+      v(x0, y0) * (1 - fx) * (1 - fy) +
+      v(x0 + 1, y0) * fx * (1 - fy) +
+      v(x0, y0 + 1) * (1 - fx) * fy +
+      v(x0 + 1, y0 + 1) * fx * fy
+    );
+  };
+  let best = { dx: 0, dy: 0, iou: 0, dL: 1e9 };
+  for (let dy = -1.5; dy <= 1.5001; dy += 0.25) {
+    for (let dx = -1.5; dx <= 1.5001; dx += 0.25) {
+      let b2 = 0;
+      let oo2 = 0;
+      let os2 = 0;
+      let dsum = 0;
+      for (let y = 1; y < H - 1; y++) {
+        for (let x = 1; x < W - 1; x++) {
+          const j = y * W + x;
+          if (gizmo[j]) continue;
+          const om = bil(a.art, x + dx, y + dy) > 0.5;
+          const sm = s.art[j] === 1;
+          if (om && sm) b2++;
+          else if (om) oo2++;
+          else if (sm) os2++;
+          dsum += Math.abs(bil(a.lum, x + dx, y + dy) - s.lum[j]);
+        }
+      }
+      const iou2 = b2 / Math.max(1, b2 + oo2 + os2);
+      const dL = dsum / Math.max(1, W * H);
+      if (iou2 > best.iou + 1e-9 || (Math.abs(iou2 - best.iou) < 1e-9 && dL < best.dL)) {
+        best = { dx, dy, iou: iou2, dL };
+      }
+    }
+  }
+  console.log(
+    `sub-pixel best dx ${best.dx.toFixed(2)} dy ${best.dy.toFixed(2)} art px -> IoU ${(100 * best.iou).toFixed(1)}%  mean |dL| ${best.dL.toFixed(1)}`,
+  );
+}
+
 writeFileSync(out, PNG.sync.write(sheet));
 console.log(`wrote ${out} (shipped | ours | green=both red=ours only blue=shipped only)`);

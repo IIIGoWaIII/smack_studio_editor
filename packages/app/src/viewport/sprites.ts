@@ -12,6 +12,12 @@ const CELL_PX = 256;
  *  fine enough that a displaced quad does not open a notch in the silhouette once the relief slider
  *  exaggerates the puff, so it tracks the art resolution instead of a fixed 64. */
 const RELIEF_GRID = 128;
+/** Albedo framing for the 3D shells. The `_scaledUp_` cell scores better on the mask IoU (84.4% vs
+ *  82.1%) but badly on the one metric that is not mask-dependent: dark line-work comes out at 5,759
+ *  art px against the shipped capture's 8,774, while the plain cell lands on 11,670 against 11,651
+ *  (0.16%). The shipped 3D view draws the plain cell, so that stays the default; `?albedo=scaledup`
+ *  keeps the other framing available for comparison. */
+const ALBEDO_UP = typeof location !== 'undefined' && /[?&]albedo=scaledup/.test(location.search);
 
 /** Ceiling on a layer's puff, in rig units before the relief multiplier. The shipped maxDepth values
  *  run up to 2.3 rig units on an 8.9-unit character, and a front/back pair then separates by more
@@ -180,6 +186,8 @@ function buildRelief(
   maxDepthUnits: number,
   relief: number,
   facing: 'front' | 'back',
+  upAlbedo: TextureEntry | null,
+  upAtlas: THREE.Texture | null,
 ): { geometry: THREE.BufferGeometry; material: THREE.ShaderMaterial } {
   const x0 = Math.max(0, Math.floor(plain.x0));
   const y0 = Math.max(0, Math.floor(plain.y0));
@@ -198,12 +206,28 @@ function buildRelief(
   const dx = (x1 - x0) / nx;
   const dy = (y1 - y0) / ny;
 
+  // Albedo framing. The plain cell is what the 2D composite draws; the _scaledUp_ cell is the same art
+  // authored at the higher resolution the depth maps use, so it can be sampled through the same
+  // plain->scaledUp remap and lands on the same picture. `?albedo=scaledup` selects it for the 3D
+  // shells so the two can be scored against the shipped capture.
+  const useUp = ALBEDO_UP;
+  const albedoRect = useUp && upAlbedo ? upAlbedo : rect;
+  const albedoAtlas = useUp && upAlbedo ? (upAtlas ?? atlas) : atlas;
+  const albedoSize = atlasSize(albedoAtlas);
+
   for (let j = 0; j <= ny; j++) {
     const py = y0 + j * dy;
     for (let i = 0; i <= nx; i++) {
       const px = x0 + i * dx;
       positions.push((px - CELL_PX / 2) * UNITS_PER_PX * sx, (CELL_PX / 2 - py) * UNITS_PER_PX * sy, 0);
-      uvs.push((rect.x + px) / atlasW, (rect.y + py) / atlasH);
+      if (useUp && upAlbedo) {
+        // Same remap as the depth sample, into the scaledUp cell.
+        const ux = up.x0 + ((px - plain.x0) / Math.max(1e-6, plain.w)) * up.w;
+        const uy = up.y0 + ((py - plain.y0) / Math.max(1e-6, plain.h)) * up.h;
+        uvs.push((albedoRect.x + ux) / albedoSize.w, (albedoRect.y + uy) / albedoSize.h);
+      } else {
+        uvs.push((albedoRect.x + px) / albedoSize.w, (albedoRect.y + py) / albedoSize.h);
+      }
       heights.push(sampleDepth(depth, plain, up, px, py));
     }
   }
@@ -224,7 +248,7 @@ function buildRelief(
   const sign = facing === 'front' ? 1 : -1;
   const material = new THREE.ShaderMaterial({
     uniforms: {
-      uAtlas: { value: atlas },
+      uAtlas: { value: albedoAtlas },
       // Signed: the front shell puffs toward the camera, the back shell away from it.
       uMaxDepth: { value: sign * maxDepthUnits },
       uRelief: { value: relief },
@@ -301,6 +325,9 @@ interface SideSpec {
   depthRect: TextureEntry;
   depth: ImageData;
   maxUnits: number;
+  /** The _scaledUp_ albedo, at the higher-resolution framing the depth maps are authored on. */
+  upAlbedo: TextureEntry | null;
+  upAtlas: THREE.Texture | null;
 }
 
 /** Everything one side of a layer needs to become a relief shell, or null when the layer has
@@ -332,7 +359,8 @@ function sideSpec(
     (side === 0 ? sprite.maxDepthFront : sprite.maxDepthBack) * UNITS_PER_PX,
   );
   if (!(maxUnits > 0)) return null;
-  return { atlas, rect, plain, up, depthRect: depthEntry, depth, maxUnits };
+  const upAtlas = upEntry ? (getAtlasTexture(atlases, upEntry.atlasIndex) ?? atlas) : null;
+  return { atlas, rect, plain, up, depthRect: depthEntry, depth, maxUnits, upAlbedo: upEntry ?? null, upAtlas };
 }
 
 function disposeMesh(mesh: THREE.Mesh): void {
@@ -438,6 +466,8 @@ export function rebuildSprites(
           front.maxUnits,
           options.relief,
           'front',
+          front.upAlbedo,
+          front.upAtlas,
         );
         entry.mesh.geometry = shell.geometry;
         entry.mesh.material = shell.material;
@@ -453,6 +483,8 @@ export function rebuildSprites(
             back.maxUnits,
             options.relief,
             'back',
+            back.upAlbedo,
+            back.upAtlas,
           );
           const backMesh = new THREE.Mesh(backShell.geometry, backShell.material);
           backMesh.userData.layerId = sprite.layerId;
