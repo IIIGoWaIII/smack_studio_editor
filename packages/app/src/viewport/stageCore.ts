@@ -715,16 +715,20 @@ export function createStage(host: HTMLDivElement): StageState {
       //   full ring IoU 86.4%  line work 9978 (+14%)
       // The reference's weight sits between the half and full ring; a 1-px ring is the smallest step
       // the art resolution allows, so half density is the finest control available.
-﻿﻿        // Line work (shipped 8774 / 7813 / 5428) by ring density over the scaledUp cell, overlay excluded
-        // to 2 art px, overlay on both sides. Mask widths are 55/39/23 x 85 on both sides in every cell:
-        //   2/3   7414 / 5459 / 3203   (-17% / -30% / -41%)   IoU 87.4 / 83.5 / 75.1
-        //   4/5   8421 / 6311 / 3955   ( -4% / -19% / -27%)   IoU 86.5 / 80.2 / 74.5
-        //   5/6   8927 / 6416 / 4070   ( +2% / -18% / -25%)   IoU 86.7 / 80.2 / 73.6
-        //   full 10077 / 7426 / 4830   (+15% /  -5% / -11%)   IoU 86.2 / 82.1 / 70.8
-        // Plain albedo does not help: it reads 10.7-11.1k dark at yaw 0 whatever the ring density, because
-        // its own line work is already heavy. Density can match yaw 0 exactly (5/6 gives +2%) but the
-        // oblique angles want more than a full 1-px ring, which art resolution cannot express, so no single
-        // density lands within 10% at all three. Full has the best mean error and stays the default.
+﻿﻿﻿        // Line work (shipped 8774 / 7813 / 5428), overlay excluded to 2 art px, overlay on both sides.
+        // Mask widths 55/39/23 x 85 on both sides in every cell below.
+        // Fixed-density ring over the scaledUp cell:
+        //   2/3   7414 / 5459 /  3203   (-17% / -30% / -41%)   IoU 87.4 / 83.5 / 75.1
+        //   5/6   8927 / 6416 /  4070   ( +2% / -18% / -25%)   IoU 86.7 / 80.2 / 73.6
+        //   full 10077 / 7426 /  4830   (+15% /  -5% / -11%)   IoU 86.2 / 82.1 / 70.8
+        // With the ring radius scaled by 1/cos(yaw)^0.6:
+        //   full 10077 / 8141 /  5603   (+15% /  +4% /  +3%)   IoU 86.2 / 80.8 / 65.0   <- default
+        //   5/6  8927 / 6682 /  4898   ( +2% / -15% / -10%)   IoU 86.7 / 80.4 / 70.3
+        // The curve fixes the oblique angles, because a card seen at an angle is compressed on one axis so
+        // its line work covers proportionally more of the silhouette. What no single setting does is meet
+        // all three: yaw 0 wants about 0.85 of a full ring, 40 and 64 want about 0.96, so the front view
+        // and the side views disagree. Full plus the curve has the best mean error and the best oblique
+        // match, and stays the default; `?outline=` and `?ringcurve=` keep every variant scoreable.
       outlineOn: {
         value: /[?&]outline=outside/.test(typeof location !== 'undefined' ? location.search : '')
           ? 1
@@ -924,7 +928,16 @@ export function createStage(host: HTMLDivElement): StageState {
         // The outline ring is one ART pixel, not one target texel: with a target coarser than the art
         // a single-texel tap shrinks the ring below a pixel at high zoom and stretches it along the
         // compressed axis at an oblique yaw.
-        const ringTexels = Math.max(1, Math.round(artPx / scale));
+        // The outline ring widens with the orbit. Measured, a fixed 1-px ring is 5-11% under the shipped
+        // capture's dark-pixel count at 40 and 64 degrees, because a card seen at an angle is compressed
+        // on one axis and its line work covers proportionally more of the silhouette; a full 1-px ring
+        // cannot express "more than a pixel". Scaling the ring radius by 1/cos(yaw) (softened, and capped
+        // so the character does not gain a thick border at the limit) tracks it instead.
+        // `?ringcurve=N` sets the exponent, `?ringcurve=0` keeps it fixed.
+        const cosYaw = Math.max(0.2, Math.cos(state.orbit.yaw));
+        const ringCurve = Math.max(0, Number(/[?&]ringcurve=([\d.]+)/.exec(params)?.[1] ?? 0.6));
+        const ringScale = Math.max(1, Math.min(2.6, Math.pow(1 / cosYaw, ringCurve)));
+        const ringTexels = Math.max(1, (artPx / scale) * ringScale);
         (quantQuad.material as THREE.ShaderMaterial).uniforms.texel!.value.set(ringTexels / qw, ringTexels / qh);
 
         // Room first, at device resolution, so the backdrop keeps its soft grid.
