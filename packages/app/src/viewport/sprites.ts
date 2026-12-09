@@ -1,7 +1,7 @@
 ﻿import * as THREE from 'three';
 import type { FrameDraw, TextureEntry, TextureIndex } from '@smack/core';
 import { textureName } from '@smack/core';
-import { textureKey } from './stageCore';
+import { RIG_TO_WORLD, rigToWorld, textureKey } from './stageCore';
 import type { StageState } from './stageCore';
 
 /** Rig units per art px: the 256 px layer cell is 26 rig units across (features/14). */
@@ -13,10 +13,11 @@ const CELL_PX = 256;
  *  exaggerates the puff, so it tracks the art resolution instead of a fixed 64. */
 const RELIEF_GRID = 128;
 
-/** Ceiling on a layer's puff, in rig units. The shipped maxDepth values run up to 2.3 rig units on a
- *  8.9-unit character, and a front/back pair then separates by more than 4 units: measured, that
- *  ghosts a second silhouette and shifts parts by up to 12 art pixels, which reads as the character
- *  coming apart. 1 unit keeps the shape while bounding the shift to about a tenth of the body. */
+/** Ceiling on a layer's puff, in rig units before the relief multiplier. The shipped maxDepth values
+ *  run up to 2.3 rig units on an 8.9-unit character, and a front/back pair then separates by more
+ *  than 4 units: measured, that ghosts a second silhouette and shifts parts by up to 12 art pixels,
+ *  which reads as the character coming apart. 1 unit keeps the shape while bounding the shift to
+ *  about a tenth of the body; the relief slider multiplies it (default 2 = "twice as strong"). */
 const RELIEF_MAX_UNITS = 1.0;
 
 /** Depth budget for a whole layer stack, in rig units. ~9% of an 8.9-unit body: enough parallax to
@@ -258,9 +259,10 @@ function buildRelief(
     depthTest: false,
     depthWrite: false,
     // Both shells use the same winding and the same grid, and the back shell's displacement is
-    // negative, so it must also be FrontSide. Rendering it BackSide culled it away entirely (hiding
-    // every back shell changed coverage by 0), which left each layer a zero-thickness sheet.
-    side: THREE.FrontSide,
+    // negative, so it renders `FrontSide` too. It is the one that has to survive a card turned away
+    // from the camera (a somersault mid-flip), so it is double sided: with front faces only the layer
+    // would vanish the moment the pose tipped it past edge-on.
+    side: facing === 'back' ? THREE.DoubleSide : THREE.FrontSide,
   });
 
   return { geometry, material };
@@ -489,11 +491,24 @@ export function rebuildSprites(
 
     // Cell-space geometry plus a mesh placed at the sprite centre: the pivot already lives in
     // centerX/centerY (scene.ts), so pivot or z edits move the mesh and never rebuild geometry.
-    entry.mesh.position.set(sprite.centerX, sprite.centerY, sprite.depth * state.depthScale * state.depthAutoScale);
-    entry.mesh.quaternion.set(sprite.quat.x, sprite.quat.y, sprite.quat.z, sprite.quat.w);
-    // The pose quat is a pure Z rotation (scene.ts), so the roll angle recovers from it directly.
+    //
+    // The 2D composite is the flat read of the drawing: the cell sits in the rig plane and turns by
+    // the projected rotation only. The tilted views use the card's real orientation, so a bone that
+    // turns the character turns the art's plane with it instead of leaving it face-on.
+    const cardQ = options.displace ? sprite.quat3d : sprite.quat;
+    const cx = options.displace ? sprite.centerX3d : sprite.centerX;
+    const cy = options.displace ? sprite.centerY3d : sprite.centerY;
+    const cz = sprite.depth * state.depthScale * state.depthAutoScale + (options.displace ? sprite.offsetZ3d : 0);
+    // Rig depth runs towards the viewer (core +Z) and the viewport world is Z up, so depth is
+    // negative Y: `rigToWorld` is the one conversion between the two.
+    entry.mesh.position.copy(rigToWorld(cx, cy, cz));
+    // The card's own local axes are the rig's (X right, Y up, Z out of the card), so its world
+    // orientation is the rig-to-world rotation followed by the card's own rotation. Billboarding
+    // (stageCore) premultiplies its yaw on top of this.
+    entry.poseQuat.copy(RIG_TO_WORLD).multiply(new THREE.Quaternion(cardQ.x, cardQ.y, cardQ.z, cardQ.w));
+    entry.mesh.quaternion.copy(entry.poseQuat);
+    // In the flat path the pose is a pure Z rotation, so the roll angle recovers from it directly.
     entry.spin = 2 * Math.atan2(sprite.quat.z, sprite.quat.w);
-    entry.poseQuat.set(sprite.quat.x, sprite.quat.y, sprite.quat.z, sprite.quat.w);
     // Paint order comes from the document's layer stack (draw.sprites is already back-to-front):
     // sequential render order, not a depth quantum, so layers at the same depth cannot swap and the
     // authored stack always wins. Room sits at -31..-9, the bone overlay at 10000+.
@@ -506,6 +521,7 @@ export function rebuildSprites(
       entry.back.position.copy(entry.mesh.position);
       entry.back.quaternion.copy(entry.mesh.quaternion);
       entry.back.renderOrder = entry.mesh.renderOrder - 2;
+      // Only the camera side decides whether the far surface is drawn at all (orderSpriteLayers).
       entry.back.visible = true;
     }
   }

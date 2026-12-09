@@ -1,6 +1,7 @@
 ﻿import * as THREE from 'three';
 import type { FrameDraw, WorldBone } from '@smack/core';
 import { rotate } from '@smack/core';
+import { rigToWorld } from './stageCore';
 import type { StageState } from './stageCore';
 
 // Raw hex, converted per rebuild: a Color built at module load is converted with colour
@@ -14,7 +15,7 @@ export interface BonePickUserData {
 
 function boneTip(bone: WorldBone, zScale: number): THREE.Vector3 {
   const tip = rotate(bone.worldQuat, { x: bone.length, y: 0, z: 0 });
-  return new THREE.Vector3(bone.world.x + tip.x, bone.world.y + tip.y, (bone.world.z + tip.z) * zScale);
+  return rigToWorld(bone.world.x + tip.x, bone.world.y + tip.y, (bone.world.z + tip.z) * zScale);
 }
 
 export function rebuildBones(
@@ -51,11 +52,12 @@ export function rebuildBones(
     const isSel = bone.boneIndex === selectedBone;
     const color = new THREE.Color().setHex(isSel ? BONE_SELECTED_HEX : BONE_COLOR_HEX, THREE.LinearSRGBColorSpace);
     const tip = boneTip(bone, zs);
+    const head = rigToWorld(bone.world.x, bone.world.y, bone.world.z * zs);
     // line
-    positions.push(bone.world.x, bone.world.y, bone.world.z * zs, tip.x, tip.y, tip.z);
+    positions.push(head.x, head.y, head.z, tip.x, tip.y, tip.z);
     colors.push(color.r, color.g, color.b, color.r, color.g, color.b);
     // joint point
-    pointPositions.push(bone.world.x, bone.world.y, bone.world.z * zs);
+    pointPositions.push(head.x, head.y, head.z);
     pointColors.push(color.r, color.g, color.b);
     // tip point small as well
     pointPositions.push(tip.x, tip.y, tip.z);
@@ -71,7 +73,7 @@ export function rebuildBones(
       state.bonePick.push(pick);
       state.boneRoot.add(pick);
     }
-    pick.position.set(bone.world.x, bone.world.y, bone.world.z * zs);
+    pick.position.copy(head);
     pick.visible = true;
     pick.userData.boneIndex = bone.boneIndex;
   }
@@ -110,7 +112,7 @@ export function rebuildBones(
   const selected = bones.find((b) => b.boneIndex === selectedBone);
   if (selected) {
     const tip = boneTip(selected, zs);
-    const head = new THREE.Vector3(selected.world.x, selected.world.y, selected.world.z * zs);
+    const head = rigToWorld(selected.world.x, selected.world.y, selected.world.z * zs);
     const dir = tip.clone().sub(head);
     const len = Math.max(1e-4, dir.length());
     dir.normalize();

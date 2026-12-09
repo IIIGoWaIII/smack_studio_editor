@@ -99,7 +99,7 @@ export interface StageState {
 
 const BONE_COLOR = 0x7fd0ff;
 /** Vertical centre of the character, used to frame the 2D room and the rig alike. */
-const ROOM_CENTER_Y = 4.95;
+const ROOM_CENTER_Z = 4.95;
 /** Room camera aim offset. Fitted to the shipped editor: the floor/wall seam sits a little above
  *  the middle of the frame and the floor takes slightly less than half of it (features/01). */
 const ROOM_UP = -2.5;
@@ -114,6 +114,24 @@ const BG = 0x11161d;
 /** The art canvas: 256 px across 26 rig units (features/14). */
 const CANVAS_PX = 256;
 const CANVAS_UNITS = 26;
+
+/**
+ * Rig space vs viewport world.
+ *
+ * `packages/core` works in the game's authored axes: X right, Y up, Z towards the viewer - bone `z`
+ * and `depthOffset` move a layer along that view axis. The viewport draws in Blender's convention,
+ * Z up and Y depth, so the ground plane is the XY plane, the orbit is around Z and the axis gizmo
+ * reads the way a 3D editor's does. One rotation about X maps one to the other:
+ * `(x, y, z) -> (x, -z, y)`, i.e. a layer's depth becomes negative Y (the camera sits at -Y).
+ */
+export const RIG_TO_WORLD = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2);
+/** Viewport up axis. Rig "up" (core +Y) maps onto it. */
+export const WORLD_UP = new THREE.Vector3(0, 0, 1);
+
+/** Place a rig-space point (x right, y up, z towards the viewer) in the Z-up viewport world. */
+export function rigToWorld(x: number, y: number, z: number, out = new THREE.Vector3()): THREE.Vector3 {
+  return out.set(x, -z, y);
+}
 /** Character silhouette height in art px, used to pick the default integer zoom. */
 const CHAR_ART_H = 88;
 export const MIN_CANVAS_SCALE = 1;
@@ -281,10 +299,10 @@ export function createStage(host: HTMLDivElement): StageState {
   const scene = new THREE.Scene();
   scene.add(new THREE.AmbientLight(0xffffff, 0.75));
   const key = new THREE.DirectionalLight(0xffffff, 1.6);
-  key.position.set(3, 6, 12);
+  key.position.set(3, -12, 6);
   scene.add(key);
   const fill = new THREE.DirectionalLight(0xbfd8ff, 0.5);
-  fill.position.set(-6, 2, -8);
+  fill.position.set(-6, 8, 2);
   scene.add(fill);
   const spriteRoot = new THREE.Group();
   const boneRoot = new THREE.Group();
@@ -292,10 +310,12 @@ export function createStage(host: HTMLDivElement): StageState {
   scene.add(boneRoot);
 
   const ortho = new THREE.OrthographicCamera(-10, 10, 10, -10, -5000, 5000);
-  ortho.position.set(0, 0, 100);
+  ortho.position.set(0, -100, 0);
+  ortho.up.copy(WORLD_UP);
   ortho.lookAt(0, 0, 0);
-  const persp = new THREE.PerspectiveCamera(45, 1, 0.1, 5000);
-  persp.position.set(30, 30, 60);
+  const persp = new THREE.PerspectiveCamera(FOV_3D, 1, 0.1, 5000);
+  persp.position.set(30, -60, 30);
+  persp.up.copy(WORLD_UP);
 
   // Straight-on, square-frustum camera for the rig target in 2D. The room is drawn with the
   // orbiting camera, but the layer billboards must stay face-on or they foreshorten.
@@ -313,45 +333,103 @@ export function createStage(host: HTMLDivElement): StageState {
   const BAR_HALO = 0x28c6cf; // emissive strip bloom
   // The rig stands with its feet this far above the room origin; the floor is raised to meet them
   // so the character stands on the grid instead of floating above it.
-  const FOOT_Y = 0.5;
+  const FOOT_Z = 0.5;
   // A room, not an endless plane: back, left and right walls around the floor. A 3D orbit then
   // always has a wall behind the character wherever it swings, and 2D still frames the back wall
   // straight on. Its width sets the orbit radius: the camera must stay inside the walls.
   const ROOM_W = 50;
   const ROOM_D = 50;
   const ROOM_H = 45;
+  /** Depth of the back wall behind the character. Depth is +Y (into the screen), so the camera sits
+   *  in front at negative Y and the room opens towards it. */
+  const BACK_DEPTH = 7;
+  /** Vertical centre of the back wall. */
+  const WALL_Z = ROOM_H / 2 - 4; // low enough that the wall's bottom edge is under the floor
 
   const AXIS_X = new THREE.Vector3(1, 0, 0);
   const AXIS_Y = new THREE.Vector3(0, 1, 0);
   const AXIS_Z = new THREE.Vector3(0, 0, 1);
-  const WALL_Y = ROOM_H / 2 - 4; // low enough that the wall's bottom edge is under the floor
 
-  const gridPlane = (w: number, h: number, axisU: THREE.Vector3, axisV: THREE.Vector3, base: number): THREE.Mesh =>
-    new THREE.Mesh(new THREE.PlaneGeometry(w, h), gridMaterial(base, ROOM_LINE, axisU, axisV, gridOrigin()));
+  /**
+   * A grid plane placed by its centre, facing `normal`, with `up` along the plane's own up.
+   * `PlaneGeometry` faces its local +Z with local +Y as its up, which is what `lookAt` orients, so
+   * the same helper lays the floor, the back wall and both side walls onto the one world lattice.
+   */
+  const gridPlane = (
+    w: number,
+    h: number,
+    position: THREE.Vector3,
+    normal: THREE.Vector3,
+    up: THREE.Vector3,
+    axisU: THREE.Vector3,
+    axisV: THREE.Vector3,
+    base: number,
+  ): THREE.Mesh => {
+    const mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, h),
+      gridMaterial(base, ROOM_LINE, axisU, axisV, gridOrigin()),
+    );
+    mesh.position.copy(position);
+    mesh.up.copy(up);
+    mesh.lookAt(position.clone().add(normal));
+    return mesh;
+  };
 
-  const ground = gridPlane(ROOM_W, ROOM_D, AXIS_X, AXIS_Z, ROOM_FLOOR);
-  ground.rotation.x = -Math.PI / 2;
-  ground.position.set(0, FOOT_Y, WALL_Z + ROOM_D / 2);
+  // Floor: the XY plane at the height the character stands on, running from the back wall towards
+  // the camera.
+  const ground = gridPlane(
+    ROOM_W,
+    ROOM_D,
+    new THREE.Vector3(0, BACK_DEPTH - ROOM_D / 2, FOOT_Z),
+    AXIS_Z,
+    AXIS_Y,
+    AXIS_X,
+    AXIS_Y,
+    ROOM_FLOOR,
+  );
   ground.renderOrder = -12;
   scene.add(ground);
 
-  const wall = gridPlane(ROOM_W, ROOM_H, AXIS_X, AXIS_Y, ROOM_WALL);
-  wall.position.set(0, WALL_Y, WALL_Z);
+  const wall = gridPlane(
+    ROOM_W,
+    ROOM_H,
+    new THREE.Vector3(0, BACK_DEPTH, WALL_Z),
+    new THREE.Vector3(0, -1, 0),
+    WORLD_UP,
+    AXIS_X,
+    AXIS_Z,
+    ROOM_WALL,
+  );
   wall.renderOrder = -31;
   scene.add(wall);
 
   // The side walls run a little past the back wall so the corner has no hairline gap to see
   // through at a grazing angle.
   const SIDE_D = ROOM_D + 0.1;
-  const wallLeft = gridPlane(SIDE_D, ROOM_H, AXIS_Z, AXIS_Y, ROOM_WALL);
-  wallLeft.rotation.y = Math.PI / 2;
-  wallLeft.position.set(-ROOM_W / 2, WALL_Y, WALL_Z + SIDE_D / 2 - 0.05);
+  const sideZ = BACK_DEPTH + 0.05 - SIDE_D / 2;
+  const wallLeft = gridPlane(
+    SIDE_D,
+    ROOM_H,
+    new THREE.Vector3(-ROOM_W / 2, sideZ, WALL_Z),
+    AXIS_X,
+    WORLD_UP,
+    AXIS_Y,
+    AXIS_Z,
+    ROOM_WALL,
+  );
   wallLeft.renderOrder = -31;
   scene.add(wallLeft);
 
-  const wallRight = gridPlane(SIDE_D, ROOM_H, AXIS_Z, AXIS_Y, ROOM_WALL);
-  wallRight.rotation.y = -Math.PI / 2;
-  wallRight.position.set(ROOM_W / 2, WALL_Y, WALL_Z + SIDE_D / 2 - 0.05);
+  const wallRight = gridPlane(
+    SIDE_D,
+    ROOM_H,
+    new THREE.Vector3(ROOM_W / 2, sideZ, WALL_Z),
+    new THREE.Vector3(-1, 0, 0),
+    WORLD_UP,
+    AXIS_Y,
+    AXIS_Z,
+    ROOM_WALL,
+  );
   wallRight.renderOrder = -31;
   scene.add(wallRight);
 
@@ -383,7 +461,9 @@ export function createStage(host: HTMLDivElement): StageState {
     new THREE.PlaneGeometry(16, 16),
     new THREE.MeshBasicMaterial({ map: glowTex, transparent: true, depthWrite: false, depthTest: false }),
   );
-  glow.position.set(0, ROOM_CENTER_Y, WALL_Z + 0.5);
+  glow.position.set(0, BACK_DEPTH - 0.5, ROOM_CENTER_Z);
+  glow.up.copy(WORLD_UP);
+  glow.lookAt(0, 0, ROOM_CENTER_Z);
   glow.renderOrder = -20;
   scene.add(glow);
 
@@ -430,13 +510,18 @@ export function createStage(host: HTMLDivElement): StageState {
     });
 
   const barTop = new THREE.Mesh(new THREE.PlaneGeometry(46, 2.4), barMaterial());
-  barTop.position.set(0, 10.0, WALL_Z + 0.06);
+  barTop.position.set(0, BACK_DEPTH - 0.06, 10.0);
+  barTop.up.copy(WORLD_UP);
+  barTop.lookAt(0, 0, 10.0);
   barTop.renderOrder = -22;
   scene.add(barTop);
 
-  const barLeft = new THREE.Mesh(new THREE.PlaneGeometry(14, 2.4), barMaterial());
-  barLeft.rotation.z = Math.PI / 2;
-  barLeft.position.set(-22.5, 3.0, WALL_Z + 0.06);
+  // The left strip is vertical: its long side is the plane's local +Y, so it is built 2.4 x 14
+  // instead of 14 x 2.4 and needs no extra roll.
+  const barLeft = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 14), barMaterial());
+  barLeft.position.set(-22.5, BACK_DEPTH - 0.06, 3.0);
+  barLeft.up.copy(WORLD_UP);
+  barLeft.lookAt(-22.5, 0, 3.0);
   barLeft.renderOrder = -22;
   scene.add(barLeft);
 
@@ -473,12 +558,16 @@ export function createStage(host: HTMLDivElement): StageState {
       depthTest: false,
     }),
   );
-  shadow.rotation.x = -Math.PI / 2;
-  shadow.position.set(1.05, FOOT_Y + 0.03, -0.6);
+  // The shadow lies on the floor, so it is the XY plane: local +X is width across the character,
+  // local +Y is depth. It sits just behind the feet, under the key light.
+  shadow.position.set(1.05, 0.6, FOOT_Z + 0.03);
+  shadow.up.copy(AXIS_Y);
+  shadow.lookAt(1.05, 0.6, FOOT_Z + 0.03 + 1);
   shadow.renderOrder = -9;
   scene.add(shadow);
 
-  // Blender-style axis gizmo at the character origin: X red, Y green, Z blue.
+  // Blender-style axis gizmo at the character origin: X red, Y green, Z blue. The viewport world is
+  // Z up, so blue points up and green runs into the screen (depth).
   const axes = new THREE.Group();
   const addAxis = (dir: THREE.Vector3, color: number): void => {
     const lineGeom = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), dir.clone().multiplyScalar(2.6)]);
@@ -709,7 +798,7 @@ export function createStage(host: HTMLDivElement): StageState {
     buffer: { w: 1, h: 1 },
     roomSS: ROOM_SS_DEFAULT,
     mode: '2d',
-    orbit: { yaw: 0, pitch: (-8 * Math.PI) / 180, distance: 90, target: new THREE.Vector3(0, 10, 0) },
+    orbit: { yaw: 0, pitch: (-8 * Math.PI) / 180, distance: 90, target: new THREE.Vector3(0, 0, ROOM_CENTER_Z + RIG_UP) },
     canvas2d: { scale: 0, sidePx: CANVAS_PX, dxPx: 0, dyPx: 0 },
     pxPerUnit: 0,
     depthScale: 1,
@@ -724,10 +813,9 @@ export function createStage(host: HTMLDivElement): StageState {
       const bare = params.includes('bare');
       const room = [...grids, ...lightBars, shadow, glow] as THREE.Object3D[];
       const overlays = [axes, boneRoot] as THREE.Object3D[];
-      // Captured before any pass mutates visibility: the restore at the end used to write
-      // `!bare` into boneRoot.visible, so the axis gate ended up reading its own output.
+      // Captured before any pass mutates visibility, so the overlays are restored to the caller's
+      // choice rather than to their own previous output.
       const bonesWere = boneRoot.visible;
-      const axesWere = axes.visible;
       const spritesWereVisible = spriteRoot.visible;
 
       if (state.mode !== '2d') {
@@ -767,7 +855,7 @@ export function createStage(host: HTMLDivElement): StageState {
         for (const obj of room) obj.visible = false;
         spriteRoot.visible = true;
         billboardSprites(state, activeCamera(state));
-        orderSpriteLayers(state);
+        orderSpriteLayers(state, activeCamera(state));
         renderer.setRenderTarget(quantTarget);
         renderer.setClearColor(0x000000, 0);
         renderer.clear(true, true, true);
@@ -778,7 +866,7 @@ export function createStage(host: HTMLDivElement): StageState {
 
         // Overlays last, at device resolution: bones and axes are vector gizmos, not art.
         for (const obj of overlays) obj.visible = !bare;
-        axes.visible = !bare && axesWere && bonesWere;
+        axes.visible = !bare && bonesWere;
         renderer.render(scene, activeCamera(state));
         spriteRoot.visible = spritesWereVisible;
         return;
@@ -824,7 +912,7 @@ export function createStage(host: HTMLDivElement): StageState {
 
       for (const obj of room) obj.visible = !bare;
       boneRoot.visible = !bare && bonesWere;
-      axes.visible = !bare && axesWere && bonesWere;
+      axes.visible = !bare && bonesWere;
       spriteRoot.visible = spritesWereVisible;
     },
     dispose: () => {
@@ -906,10 +994,12 @@ export function activeCamera(state: StageState): THREE.Camera {
  *
  * Lives here rather than in sprites.ts so the render loop does not import the module that imports it.
  */
-/** Billboard mode for the tilted views. `none` leaves the planes fixed (honest foreshortening and
- *  parallax), `yaw` only turns them horizontally, `full` faces the camera on both axes. The default
- *  is fixed planes: forcing the cards at the camera is what made the 3D view read as cardboard, and
- *  full billboarding removes parallax entirely. */
+/** Billboard mode for the tilted views. `none` (the default) leaves the cards fixed in the world, so
+ *  they foreshorten honestly and read as 3D; `yaw` turns them to face the orbit camera horizontally,
+ *  `full` faces them on both axes.
+ *
+ *  Use `?bb=yaw` for a flat 2.5D look. It keeps the drawn proportions and the seams line up perfectly,
+ *  but every card then swivels on its own and the character stops reading as geometry. */
 function billboardMode(): 'full' | 'yaw' | 'none' {
   const m = typeof location !== 'undefined' ? /[?&]bb=(full|yaw|none)/.exec(location.search) : null;
   return (m?.[1] as 'full' | 'yaw' | 'none' | undefined) ?? 'none';
@@ -917,28 +1007,26 @@ function billboardMode(): 'full' | 'yaw' | 'none' {
 
 function billboardSprites(state: StageState, cam: THREE.Camera): void {
   const mode = billboardMode();
-  if (mode === 'none') {
-    for (const entry of state.sprites.values()) {
-      for (const mesh of [entry.mesh, entry.back]) {
-        if (mesh) mesh.quaternion.copy(entry.poseQuat);
-      }
-    }
-    return;
-  }
-  const base =
-    mode === 'full'
-      ? cam.quaternion.clone()
-      : new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), state.orbit.yaw);
+  const yaw = new THREE.Quaternion().setFromAxisAngle(WORLD_UP, state.orbit.yaw);
   for (const entry of state.sprites.values()) {
     for (const mesh of [entry.mesh, entry.back]) {
       if (!mesh) continue;
-      mesh.quaternion.copy(base).multiply(entry.poseQuat);
+      const base = mode === 'full' ? cam.quaternion : mode === 'yaw' ? yaw : null;
+      mesh.quaternion.copy(entry.poseQuat);
+      if (base) mesh.quaternion.premultiply(base);
     }
   }
 }
 
-function orderSpriteLayers(state: StageState): void {
+function orderSpriteLayers(state: StageState, cam: THREE.Camera): void {
   if (state.sprites.size === 0) return;
+  // A layer is a slab: a front surface and a back surface, each with its own painted art. Which one
+  // the camera sees is decided by the card's own facing, not by the camera's yaw: a pose that spins the
+  // card past edge-on (Ari's Jump 2 turns a full turn) points the front surface away from the viewer,
+  // and with front faces only the card would simply disappear. The authored stack still decides the
+  // order between layers; this only picks the surface within one layer.
+  const camDir = cam.getWorldDirection(new THREE.Vector3());
+  const normal = new THREE.Vector3();
   // The authored stack decides, in every mode. Sorting by depth here reordered the hands (the head
   // carries z = -0.96, so it painted behind everything and the hands flipped front to back), which is
   // the "wrong parts in front in 3D" report. Depth still moves the layers for parallax; it does not
@@ -947,7 +1035,18 @@ function orderSpriteLayers(state: StageState): void {
   for (let i = 0; i < list.length; i++) {
     const entry = list[i]!;
     entry.mesh.renderOrder = 100 + i * 2 + 1;
-    if (entry.back) entry.back.renderOrder = 100 + i * 2;
+    if (entry.back) {
+      entry.back.renderOrder = 100 + i * 2;
+      normal.set(0, 0, 1).applyQuaternion(entry.mesh.quaternion);
+      const frontFacing = normal.dot(camDir) < 0;
+      entry.mesh.visible = frontFacing;
+      entry.back.visible = !frontFacing;
+      entry.back.position.copy(entry.mesh.position);
+      entry.back.quaternion.copy(entry.mesh.quaternion);
+    } else {
+      // No depth map on this layer, so there is no far surface to swap in.
+      entry.mesh.visible = true;
+    }
   }
 }
 
@@ -973,14 +1072,14 @@ export function clampOrbitDistance(yaw: number, distance: number): number {
 }
 
 export function resetOrbit(state: StageState): void {
-  state.orbit.target.set(0, ROOM_CENTER_Y + RIG_UP, 0);
+  state.orbit.target.set(0, 0, ROOM_CENTER_Z + RIG_UP);
   state.orbit.yaw = (YAW_DEG * Math.PI) / 180;
   state.orbit.pitch = (PITCH_DEG * Math.PI) / 180;
   state.orbit.distance = 18;
 }
 
 function resetOrbit25d(state: StageState): void {
-  state.orbit.target.set(0, ROOM_CENTER_Y + RIG_UP, 0);
+  state.orbit.target.set(0, 0, ROOM_CENTER_Z + RIG_UP);
   state.orbit.yaw = (YAW_25D_DEG * Math.PI) / 180;
   state.orbit.pitch = (PITCH_25D_DEG * Math.PI) / 180;
 }
@@ -1056,16 +1155,17 @@ export function setStageMode(state: StageState, next: StageMode): void {
  * this camera â€” that is what keeps art pixels from being resampled. */
 function syncRigCamera(state: StageState): THREE.Camera {
   const half = CANVAS_UNITS / 2;
-  const cy = ROOM_CENTER_Y + RIG_UP;
+  const cz = ROOM_CENTER_Z + RIG_UP;
   state.rigCam.left = -half;
   state.rigCam.right = half;
   state.rigCam.top = half;
   state.rigCam.bottom = -half;
   state.rigCam.near = -5000;
   state.rigCam.far = 5000;
-  state.rigCam.position.set(0, cy, 500);
-  state.rigCam.up.set(0, 1, 0);
-  state.rigCam.lookAt(0, cy, 0);
+  // The rig camera sits in front of the character, i.e. at negative Y, looking along +Y.
+  state.rigCam.position.set(0, -500, cz);
+  state.rigCam.up.copy(WORLD_UP);
+  state.rigCam.lookAt(0, 0, cz);
   state.rigCam.updateProjectionMatrix();
   return state.rigCam;
 }
@@ -1115,8 +1215,10 @@ function placeOrbitCamera(
   const cy = Math.cos(orbit.yaw);
   const sy = Math.sin(orbit.yaw);
   const t = orbit.target;
-  cam.position.set(t.x + sy * cp * distance, t.y - sp * distance, t.z + cy * cp * distance);
-  cam.up.set(0, 1, 0);
+  // Z up, camera in front at -Y, orbit around the Z axis. A negative pitch lifts the camera and
+  // tilts the view down at the floor.
+  cam.position.set(t.x + sy * cp * distance, t.y - cy * cp * distance, t.z - sp * distance);
+  cam.up.copy(WORLD_UP);
   cam.lookAt(t);
   cam.updateMatrixWorld();
 }
@@ -1138,7 +1240,7 @@ export function syncCamera(state: StageState): void {
     const worldH = h / pxPerUnit;
     const worldW = w / pxPerUnit;
     const camX = -state.canvas2d.dxPx / pxPerUnit;
-    const camY = ROOM_CENTER_Y + RIG_UP - state.canvas2d.dyPx / pxPerUnit;
+    const camZ = ROOM_CENTER_Z + RIG_UP - state.canvas2d.dyPx / pxPerUnit;
 
     // Orthographic view camera: pointer maths, bone picking and the overlays all use this.
     state.ortho.left = -worldW / 2;
@@ -1147,9 +1249,9 @@ export function syncCamera(state: StageState): void {
     state.ortho.bottom = -worldH / 2;
     state.ortho.near = -5000;
     state.ortho.far = 5000;
-    state.ortho.position.set(camX, camY, 500);
-    state.ortho.up.set(0, 1, 0);
-    state.ortho.lookAt(camX, camY, 0);
+    state.ortho.position.set(camX, -500, camZ);
+    state.ortho.up.copy(WORLD_UP);
+    state.ortho.lookAt(camX, 0, camZ);
     state.ortho.updateProjectionMatrix();
 
     // The room is a perspective view of a grid corner: its lines converge to a vanishing point, which
@@ -1170,10 +1272,10 @@ export function syncCamera(state: StageState): void {
     const cy2 = Math.cos(ROOM2D_YAW);
     const sy2 = Math.sin(ROOM2D_YAW);
     const tx2 = camX;
-    const ty2 = camY + (ROOM_UP - RIG_UP);
-    state.persp.position.set(tx2 + sy2 * cp2 * dist, ty2 - sp2 * dist, cy2 * cp2 * dist);
-    state.persp.up.set(0, 1, 0);
-    state.persp.lookAt(tx2, ty2, 0);
+    const tz2 = camZ + (ROOM_UP - RIG_UP);
+    state.persp.position.set(tx2 + sy2 * cp2 * dist, -cy2 * cp2 * dist, tz2 - sp2 * dist);
+    state.persp.up.copy(WORLD_UP);
+    state.persp.lookAt(tx2, 0, tz2);
     state.persp.updateMatrixWorld();
   } else if (state.mode === '2.5d') {
     // 2.5D is the game's orthographic tilt: layers stay planes and the painted depth reads as
@@ -1209,7 +1311,7 @@ export function syncCamera(state: StageState): void {
   // the glow with the view instead of leaving it behind at the authored origin.
   const focus =
     state.mode === '2d'
-      ? new THREE.Vector3(0, ROOM_CENTER_Y + RIG_UP, 0)
+      ? new THREE.Vector3(0, 0, ROOM_CENTER_Z + RIG_UP)
       : state.orbit.target.clone();
   const rigPoint = focus.project(state.mode === '2.5d' ? state.ortho : state.persp);
   for (const mesh of state.grids) {

@@ -301,6 +301,7 @@ capture of the dynamic height/normal textures (`sharedCharacterStaticNormalMapRT
 
 | Claim | Source | Exact string / field / path | Number |
 | --- | --- | --- | --- |
+| depth sign vs authored stack | `tools/depth-sign-order.ts` | `animationRigLayers` order vs `z + depthOffset*0.01` | 18,618 pairs: 60.0% inversions as used, 40.0% negated; `depthOffset` alone 63.3% / 36.7% |
 | z and depthOffset are independent | `tools/depth-channel-fit.ts` | Ari keyframe pairs | 7,668; slope 0.000058, r 0.0215, maxErr 0.9668 |
 | ranges, Ari vs corpus | same + `tools/depth-keyframe-stats.ts` | `boneTransformList[].{z,depthOffset}` | z −0.7443..0.9677 / −17.8401..19.05; d −207.854..203.400 / −406.081..409.455 |
 | z vs depthOffset magnitude | `tools/depth-magnitude.ts` | `z` / `depthOffset` | 21.5% = 0, 30.2% < 1e-6, 19.6% ≥ 0.1 / 42.7% = 0, 53.9% ≥ 0.1 |
@@ -505,13 +506,22 @@ art bbox for the front (`_depth_0`, +`maxDepthFront`) and one for the back (`_de
 -`maxDepthBack`). Each vertex carries the depth map as a normalized height attribute, sampled
 through the plain→scaledUp bbox remap; the albedo is sampled nearest, so the art stays crisp.
 The height is displaced in the vertex shader by `uMaxDepth * uRelief`, so the relief slider
-(0..4, default 1) updates a uniform instead of rebuilding geometry. At relief 1 the shipped
-physical scale is `maxDepth * 26/256`, i.e. 0.4..1.8 rig units.
+(0..2, default 2) updates a uniform instead of rebuilding geometry. At relief 1 the shipped
+physical scale is `maxDepth * 26/256`, i.e. 0.4..1.8 rig units per side before the per-layer
+1-unit clamp, and the default doubles that.
+
+The cards stay in the world (fixed planes); `?bb=yaw|full` switches to billboarding for a flat
+look. The depth spread is attenuated by the `depth` slider, default 0.4, because at the full authored
+spread the head slides off the neck at a wide yaw. A card's plane follows the root bone's bind -> pose
+delta (`quat3d`), so spinning or tilting the hips carries the art with the skeleton, and each layer
+shows the front or back surface according to which way its card faces. Per-joint out-of-plane rotation
+is still projected to in-plane, because joints carry large out-of-plane values that would turn their
+art edge-on (Ari's left leg: 93 degrees).
 
 Layers are painted back to front from the document's sort key (`bone z + depthOffset`), not
-from the hardware depth buffer: `orderSpriteLayers` reverses the order when the camera moves
-behind the layer plane. That is what keeps a head puff from punching through the hair in front
-of it, and what makes 2.5D and 3D read as the same picture as 2D.
+from the hardware depth buffer: `orderSpriteLayers` paints them in the authored stack order, which
+is what keeps a head puff from punching through the hair in front of it, and what makes 2.5D and 3D
+read as the same picture as 2D.
 
 The 2D mode is untouched: flat quads, one 256x256 target, nearest upscale, 1 px dynamic
 outline. 2.5D and 3D draw the shells straight into the scene.

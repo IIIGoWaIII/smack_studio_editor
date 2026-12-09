@@ -55,6 +55,12 @@ export interface SpriteDraw {
   atlasIndex: number;
   centerX: number;
   centerY: number;
+  /** Cell centre in the rig plane once the character's placement rotation is applied, plus the extra
+   *  depth that rotation gives it. The tilted views place the card with these, so a bone that turns
+   *  the character carries the card with it instead of leaving the art face-on. */
+  centerX3d: number;
+  centerY3d: number;
+  offsetZ3d: number;
   /** Index of the layer in `animationRigLayers`. That list is authored front-to-back, which is the
    *  2D paint order: the shipped editor stacks layers exactly as the Sprite Layers pane lists them.
    *  Depth (bone z + depthOffset) only decides parallax in the tilted views. */
@@ -64,8 +70,11 @@ export interface SpriteDraw {
   /** Full 256-cell quad size in world units. */
   width: number;
   height: number;
-  /** In-plane rotation delta (bind -> pose) as a quaternion. */
+  /** In-plane rotation delta (bind -> pose) as a quaternion, for the flat 2D composite. */
   quat: Quat;
+  /** Card orientation for the tilted views: the character's placement rotation (the root bone's
+   *  bind -> pose delta) composed with this layer's in-plane roll. */
+  quat3d: Quat;
   /** Pivot position in cell pixels, origin top-left. */
   pivotX: number;
   pivotY: number;
@@ -130,6 +139,19 @@ export function buildFrameDraw(
   const bindSkeleton = computeSkeleton(rig, bindPoses, { parentTip: false });
   const posedSkeleton = opts.restPose ? bindSkeleton : computeSkeleton(rig, sample.bones, { parentTip: false });
 
+  // The character's placement rotation: what the root bone's bind -> pose delta does to the whole
+  // rig. The tilted views tip every card by it, so spinning or tilting the hips turns the layer
+  // planes along with the skeleton (Ari's Jump 2 spins a full 360 degrees about the vertical this
+  // way). Each joint's own rotation stays in-plane - see the note at `delta` below.
+  const rootIndex = rig.bones.find((b) => b.parentIndex < 0)?.boneIndex;
+  const rootPosed = rootIndex === undefined ? undefined : posedSkeleton.get(rootIndex);
+  const rootBind = rootIndex === undefined ? undefined : bindSkeleton.get(rootIndex);
+  const placement =
+    rootPosed && rootBind
+      ? normalizeQuat(mulQuat(rootPosed.worldQuat, conjQuat(rootBind.worldQuat)))
+      : { x: 0, y: 0, z: 0, w: 1 };
+  const bindPlacement = conjQuat(placement);
+
   const sprites: SpriteDraw[] = [];
   const skipped: string[] = [];
   const pivotCache = new Map<string, Pivot>();
@@ -176,11 +198,10 @@ export function buildFrameDraw(
     const pivotCell = cellPxToRig(pivot.x, pivot.y, unitsPerPx);
     const bindPivotCell = { x: bindBone.world.x, y: bindBone.world.y };
 
-    // In-plane rotation only. The full authored quaternion includes tilt and spin, and rotating the
-    // sprite plane out of the screen makes layers edge-on in the 2D view: Ari's thigh carries an
-    // 86-degree out-of-plane delta and the leg disappeared. The game's 2D canvas is a flat
-    // composite, so the projected rotation is the correct 2D read; tilt and spin belong to the
-    // tilted views, which get them from the camera.
+    // In-plane rotation for the 2D composite. The authored quaternion carries out-of-plane
+    // components, and the flat frames only ever show the projected rotation: Ari's left leg sits
+    // 93 degrees out of plane against its bind, which is joint data and not a request to turn the
+    // drawing edge-on. The tilted views get the card's real orientation from `quat3d` below.
     const delta = normalizeQuat(mulQuat(bone.worldQuat, conjQuat(bindBone.worldQuat)));
     const planarQ = quatFromDegreesZ(inPlaneDegrees(delta));
 
@@ -198,6 +219,13 @@ export function buildFrameDraw(
     const centerX = bone.world.x + rotated.x;
     const centerY = bone.world.y + rotated.y;
 
+    // Tilted views: the card takes the character's placement rotation plus this layer's *own*
+    // in-plane roll. The roll is measured against the placement so the root bone's rotation is not
+    // applied twice, and a joint pivots its art in-plane rather than tipping the card.
+    const ownRoll = quatFromDegreesZ(inPlaneDegrees(mulQuat(bindPlacement, delta)));
+    const card3dQ = normalizeQuat(mulQuat(placement, ownRoll));
+    const offset3d = rotateVec(card3dQ, centerOffset);
+
     // Depth sort key: bone z plus the depthOffset bias, in rig units. See depth.ts.
     const depth = layerSortDepth(bone.world.z, bone.depthOffset, 0);
 
@@ -208,9 +236,13 @@ export function buildFrameDraw(
       atlasIndex: texture.atlasIndex,
       centerX,
       centerY,
+      centerX3d: bone.world.x + offset3d.x,
+      centerY3d: bone.world.y + offset3d.y,
+      offsetZ3d: offset3d.z,
       order: layerOrder,
       depth,
       quat: planarQ,
+      quat3d: card3dQ,
       width: canvasSize * sx,
       height: canvasSize * sy,
       pivotX: pivot.x,

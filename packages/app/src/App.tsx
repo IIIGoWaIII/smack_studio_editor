@@ -66,10 +66,13 @@ export function App() {
   const [showDepth, setShowDepth] = useState(false);
   const [pickedBone, setPickedBone] = useState<number | null>(null);
   const [space, setSpace] = useState<'local' | 'world'>('local');
-  const [relief, setRelief] = useState(1);
-  // Authored depth separates layers by up to 4 rig units, which reads as detached parts; the tilted
-  // views scale that spread (0 = one flat stack, 1 = authored).
-  const [depth, setDepth] = useState(1);
+  const [relief, setRelief] = useState(2);
+  // Authored depth separates layers by up to 4 rig units, and the head carries -0.96 of that: at a
+  // wide yaw it slides a few art pixels off the neck and the character reads as detached. The tilted
+  // views scale the whole spread (0 = one flat stack, 1 = full authored depth); the default keeps the
+  // worst drift around 1.7 art px at the 55-degree yaw limit, and the slider goes to 1 for the full
+  // parallax.
+  const [depth, setDepth] = useState(0.4);
   const [tx, setTx] = useState<Transform | null>(null);
   // The gesture math reads the ref, the HUD reads the state: state updates land a frame late,
   // which would let an event queued right after a cancel edit the cancelled pose again.
@@ -493,7 +496,7 @@ export function App() {
                   offered a control that provably did nothing. */}
               {mode !== '2d' && (
                 <>
-                  <label className="check" title="Depth spread between layers in the tilted views (1 = authored depthOffset and bone z, 0 = one flat stack).">
+                  <label className="check" title="Depth spread between layers in the tilted views (1 = the full authored depthOffset and bone z, 0 = one flat stack). Wide values pull parts off each other at a large yaw.">
                     depth
                     <input
                       type="range"
@@ -506,12 +509,12 @@ export function App() {
                     />
                     <span className="mono muted">{depth.toFixed(2)}</span>
                   </label>
-                  <label className="check" title="Relief strength. 1 is the authored depth range, already bounded so a layer cannot puff far enough to detach from its neighbours.">
+                  <label className="check" title="Relief strength: a multiplier on each layer's authored maxDepth range. 1 is the shipped physical scale; 2 (the default) doubles it.">
                     relief
                     <input
                       type="range"
                       min={0}
-                      max={1}
+                      max={2}
                       step={0.05}
                       value={relief}
                       onChange={(e) => setRelief(Number(e.target.value))}

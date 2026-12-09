@@ -108,38 +108,79 @@ pixel-exact.
 
 Rules that keep the stack readable:
 
-- Fixed planes. No camera-facing billboard: per-layer billboarding rotates every quad about its own
-  centre, which shears the stack apart at a yaw.
-- Both shells render `FrontSide`. The back shell used to draw `BackSide` with the same winding, so it
-  was always culled and every layer behaved as a zero-thickness sheet.
+- **Fixed planes.** The cards stay in the world, so they foreshorten with the orbit and read as
+  geometry rather than as sprites swivelling to face you. `?bb=yaw|full` switches to billboarding;
+  it lines the art up perfectly but every card then turns independently, which looks like the layers
+  came off the skeleton.
+- Both shells render `FrontSide`; the far one is double sided. They share the same winding and the
+  same grid (the far shell's displacement is negative), so `BackSide` culled it away entirely and
+  every layer behaved as a zero-thickness sheet.
+- **A layer shows the surface that faces the camera.** The card takes its bone's real orientation, so a
+  pose that spins the character (Ari's `Jump 2` turns a full 360 degrees about the vertical) tips the
+  front surface away past 90 degrees. Choosing the shell by the card's own facing - not by the camera's
+  yaw - is what keeps the character visible through the turn instead of vanishing at edge-on.
+- **The cards carry the character's placement rotation.** Each layer's plane is the root bone's
+  bind -> pose delta composed with that layer's own *in-plane* roll
+  (`SpriteDraw.quat3d` / `centerX3d`). That is what makes a hip rotation move the art with the
+  skeleton; without it the art stays face-on while the bones turn, which reads as the meshes being
+  unbound. Per-joint out-of-plane rotation is still projected away: Ari's left leg sits 93 degrees out
+  of plane against its bind, and applying that turns the leg art edge-on. The flat 2D composite keeps
+  the projected read for the same reason.
 - **No depth test on the layers.** A layer whose relief pokes forward would win against a nearer
   layer drawn later, which is the "wrong parts in front in 3D" artifact. Painter order decides, and
   each shell is a single-valued height field, so it cannot self-intersect from the front.
-- **Relief is bounded to 1 rig unit per side** (`RELIEF_MAX_UNITS`). The shipped maxDepth reaches
-  2.3 rig units on an 8.9-unit character, and a front/back pair then separates by more than 4 units:
-  measured on the five shipped characters that ghosts a second silhouette and shifts parts by up to
-  12 art pixels. Measured safe caps per character: Ari 1.02, Lotus 0.51, Tate 0.83, Spry 0.56,
-  Granite 1.08, so the slider tops out at 1 and the per-layer puff is clamped as well.
+- **Relief is bounded to 1 rig unit per side** (`RELIEF_MAX_UNITS`) before the multiplier. The shipped
+  maxDepth reaches 2.3 rig units on an 8.9-unit character, and a front/back pair then separates by
+  more than 4 units: measured on the five shipped characters that ghosts a second silhouette and
+  shifts parts by up to 12 art pixels. Measured safe caps per character: Ari 1.02, Lotus 0.51, Tate
+  0.83, Spry 0.56, Granite 1.08. The slider is the multiplier itself, `0..2`, default `2` ("twice
+  the shipped physical scale"), so the clamped 1 unit becomes 2 at the default.
+- **The depth spread defaults to 0.4, not 1.** Layers sit at different depths, and a layer whose depth
+  differs from its neighbour's slides sideways (yaw) and vertically (pitch) by that difference: Ari's
+  head carries `depthOffset` -96.30, i.e. 0.96 rig units, and at the 55-degree yaw limit that is
+  4.3 art px off the neck at the full spread - the "head detaches in 3D" report. Nothing can keep both
+  full parallax and the neck closed; measured at relief 0, yaw 40, pitch -30, the layer centroids
+  relative to the torso move by 1.4 px (head) at spread 0.4 versus 4.6 px at 1.0. The slider reaches 1
+  for anyone who wants the authored spread back.
 - Relief is scaled by `abs(dot(layer normal, view))`, and orbit is clamped to 35 degrees of pitch and
-  45 of yaw: a stack ~1.4 units deep stops reading as a character past that.
+  55 of yaw: a stack ~1.4 units deep stops reading as a character past that.
+
+## World axes
+
+`packages/core` keeps the game's authored axes: X right, Y up, Z towards the viewer (bone `z` and
+`depthOffset` move a layer along that view axis). The viewport draws in Blender's convention instead:
+**X right, Y depth into the screen, Z up**. One rotation about X converts: `(x, y, z) -> (x, -z, y)`
+(`RIG_TO_WORLD` / `rigToWorld` in `viewport/stageCore.ts`), so a layer's depth becomes negative Y and
+the orbit camera sits at -Y with up +Z. Everything the user sees follows from that: the axis gizmo
+has blue up and green into the screen, the room's floor is the XY plane, and the orbit rotates about
+Z. The document does not change - export still writes the game's own x/y/z - and neither does the
+transform tool, which edits the authored axes.
 
 ## The depth axis
 
 `depthOffset` is converted at 0.01 rig units per unit (`depth.ts`). Measured across five characters,
-the canvas-pixel reading (26/256) would put a stack 6.5 to 33.8 rig units deep, so it is excluded, and
-the sign is confirmed by ordering: `z + depthOffset*0.01` agrees with the authored paint order far
-better than the negated sign (Ari 166 vs 416 inversions over 792 layer pairs, Lotus 1149 vs 1954, Tate
-541 vs 873, Spry 1231 vs 1707). The magnitude itself stays open; orderings are scale-free, so anything
-in roughly 0.002 to 0.02 is consistent, and the 2D bake cannot constrain it because depth only reaches
-the tilted views.
+the canvas-pixel reading (26/256) would put a stack 6.5 to 33.8 rig units deep, so it is excluded.
+The **sign, by contrast, is inverted**: counted over every installed character, animation and layer
+pair (`npx tsx tools/depth-sign-order.ts`, 18,618 pairs, ties excluded), the current key
+`z + depthOffset*0.01` contradicts the authored front-to-back layer stack 60.0% of the time, while
+the negated key contradicts it only 40.0%. Per channel, `depthOffset` alone is the clearest signal
+(63.3% inversions as used, 36.7% negated) and `z` alone is weak either way (56.8% / 43.2%), so the
+authored stack says the depth axis points away from the viewer, not towards it. Nothing in 2D notices
+- order there is the layer list - but the tilted views do: layers slide the wrong way, and the head
+(Ari Idle 0 `depthOffset` -96.30) is pushed behind the torso even though it is the frontmost layer.
+The renderer still applies the positive sign pending a decision; flipping it is one line in
+`layerSortDepth`.
+
+The magnitude itself stays open; orderings are scale-free, so anything in roughly 0.002 to 0.02 is
+consistent, and the 2D bake cannot constrain it because depth only reaches the tilted views.
 
 What actually separates layers on screen, ranked by measurement:
 
 1. Authored bone z. Granite spans -3.80 to +4.06 rig units with `depthOffset` identically zero, so no
    constant can flatten it. The corpus reaches ±19 in the docs.
 2. `depthOffset * 0.01`. Character spreads 1.6 to 4.3 units; Lotus's hips are -2.13.
-3. Relief. At the old slider maximum this added up to 3 units on the same axis; it is now clamped to
-   1 unit per side.
+3. Relief. At the old slider maximum this added up to 3 units on the same axis; it is clamped to
+   1 unit per side before the multiplier (default 2, so 2 units at the default setting).
 4. Not the depth axis: Spry (1.59 units) and Tate (2.41) are too shallow for the symptoms they showed,
    which were the composite crop.
 

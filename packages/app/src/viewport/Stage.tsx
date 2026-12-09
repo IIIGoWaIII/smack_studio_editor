@@ -14,7 +14,8 @@ export interface StageProps {
   showBones?: boolean;
   showGrid?: boolean;
   showDepthDebug?: boolean;
-  /** Relief multiplier for the displaced shells (1 = physical units from maxDepth). */
+  /** Relief multiplier for the displaced shells (1 = the shipped physical scale from maxDepth, 2 =
+   *  twice that, which is the editor default). */
   relief?: number;
   /** Display multiplier on the depth axis for the tilted views (1 = authored depthOffset/bone z). */
   depth?: number;

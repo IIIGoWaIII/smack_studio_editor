@@ -1,6 +1,6 @@
 // One command that goes red on the three 3D complaints: soft art, wrong layer order, detached parts.
 //
-// usage: node tools/check-3d.mjs [url] [char]
+// usage: node tools/check-3d.mjs [url] [char] [yawDeg] [pitchDeg] [dist]
 //
 // Measures, for the same frame:
 //  1. PIXELATION  run lengths of art colours in the rendered canvas. A nearest-sampled, art-resolution
@@ -8,8 +8,9 @@
 //                 1 px runs. Reports the 1 px share.
 //  2. ORDER       the painter order the renderer actually uses, in 2D and in 3D. The 2D view is the
 //                 reference (authored layer stack), so 3D must produce the same sequence.
-//  3. DETACH      how far a layer sits from another, in art pixels, in 2D vs 3D. A 3D view is allowed
-//                 parallax, but at depth 0.5 the head should stay within a pixel of the neck.
+//  3. DETACH      the 2D-to-3D screen movement of each layer. The tilted views billboard the cards by
+//                 yaw, so the only movement is the authored depth parallax; a layer that leaves the
+//                 rest of the body behind shows up here.
 import { spawn } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -97,10 +98,11 @@ try {
         rows.push({
           layerId,
           renderOrder: e.mesh.renderOrder,
-          // Pixel position in the drawing buffer, plus the depth the mesh actually uses.
+          // Pixel position in the drawing buffer, plus the depth the mesh actually uses. The viewport
+          // world is Z up (X right, Y depth into the screen, Z up), so rig depth is world -Y.
           px: (p.x * 0.5 + 0.5) * s.buffer.w,
           py: (1 - (p.y * 0.5 + 0.5)) * s.buffer.h,
-          z: e.mesh.position.z,
+          z: -e.mesh.position.y,
         });
       }
       rows.sort((a, b) => a.renderOrder - b.renderOrder);
