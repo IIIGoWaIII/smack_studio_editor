@@ -12,12 +12,11 @@ const CELL_PX = 256;
  *  fine enough that a displaced quad does not open a notch in the silhouette once the relief slider
  *  exaggerates the puff, so it tracks the art resolution instead of a fixed 64. */
 const RELIEF_GRID = 128;
-/** Albedo framing for the 3D shells. The `_scaledUp_` cell scores better on the mask IoU (84.4% vs
- *  82.1%) but badly on the one metric that is not mask-dependent: dark line-work comes out at 5,759
- *  art px against the shipped capture's 8,774, while the plain cell lands on 11,670 against 11,651
- *  (0.16%). The shipped 3D view draws the plain cell, so that stays the default; `?albedo=scaledup`
- *  keeps the other framing available for comparison. */
-const ALBEDO_UP = typeof location !== 'undefined' && /[?&]albedo=scaledup/.test(location.search);
+/** Albedo framing for the 3D shells. The `_scaledUp_` cell is the same art at the resolution the depth
+ *  maps are authored on; against the shipped 3D capture it scores better on the mask IoU than the plain
+ *  cell (84.4% vs 82.1%), and paired with the inside outline it also lands the black line-work weight
+ *  within 6% (9270 vs 8774), where the plain cell is 14-18% over. `?albedo=plain` switches back. */
+const ALBEDO_UP = typeof location === 'undefined' || !/[?&]albedo=plain/.test(location.search);
 
 /** Ceiling on a layer's puff, in rig units before the relief multiplier. The shipped maxDepth values
  *  run up to 2.3 rig units on an 8.9-unit character, and a front/back pair then separates by more

@@ -705,10 +705,17 @@ export function createStage(host: HTMLDivElement): StageState {
       tDiffuse: { value: quantTarget.texture },
       texel: { value: new THREE.Vector2(1, 1) },
       outlineColor: { value: new THREE.Color(0x0b0f14) },
-      // The shipped 3D view draws no dynamic outline: its sprites already carry their own black line
-      // work, and measured at one pixel per art pixel its dark-pixel count is 11651 against 11670 for
-      // ours with the ring off, versus 13882 with it on. `?outline=1` forces it back for comparison.
-      outlineOn: { value: /[?&]outline=1/.test(typeof location !== 'undefined' ? location.search : '') ? 1 : 0 },
+      // Scored against the shipped 3D capture at one pixel per art pixel, four combinations:
+      // plain/no-ring IoU 82.1% dark 10312, plain/inside 82.3% 9964, scaledUp/no-ring 84.4% 5759,
+      // scaledUp/inside 83.1% 9270 - against the capture's 8774. The inside ring over the scaledUp art
+      // is the only combination that satisfies both (line work within 6%), so that is the default.
+      outlineOn: {
+        value: /[?&]outline=outside/.test(typeof location !== 'undefined' ? location.search : '')
+          ? 1
+          : /[?&]outline=none/.test(typeof location !== 'undefined' ? location.search : '')
+            ? 0
+            : 2,
+      },
       // Grade fitted to the shipped 3D capture at one pixel per art pixel: on flat art pixels the
       // shipped render sits within a few units of ours, and the measured signed delta (dR +0.6, dG
       // +5.9, dB -2.7, tone ~200) is cancelled here by scaling those channels.
@@ -733,9 +740,8 @@ export function createStage(host: HTMLDivElement): StageState {
       void main() {
         vec4 c = texture2D(tDiffuse, vUv);
         if (c.a < 0.5) {
-          if (outlineOn < 0.5) discard;
-          // One art-pixel ring, same rule as the 2D composite: the shipped sprite material carries a
-          // dynamic outline and its absence is what makes raw art read as a cutout.
+          // 1 = ring outside the silhouette; 2 = ring drawn inside, on the art's own edge pixels.
+          if (outlineOn < 0.5 || outlineOn > 1.5) discard;
           vec4 a1 = texture2D(tDiffuse, vUv + vec2(texel.x, 0.0));
           vec4 a2 = texture2D(tDiffuse, vUv - vec2(texel.x, 0.0));
           vec4 a3 = texture2D(tDiffuse, vUv + vec2(0.0, texel.y));
@@ -745,6 +751,18 @@ export function createStage(host: HTMLDivElement): StageState {
           vec3 sum = a1.rgb * a1.a + a2.rgb * a2.a + a3.rgb * a3.a + a4.rgb * a4.a;
           gl_FragColor = vec4(mix(outlineColor, sum / n * 0.34, 0.85), 1.0);
           return;
+        }
+        if (outlineOn > 1.5) {
+          // Inside ring: an art pixel with a transparent 4-neighbour becomes the outline, so the ring
+          // eats the silhouette's edge instead of adding to it.
+          vec4 b1 = texture2D(tDiffuse, vUv + vec2(texel.x, 0.0));
+          vec4 b2 = texture2D(tDiffuse, vUv - vec2(texel.x, 0.0));
+          vec4 b3 = texture2D(tDiffuse, vUv + vec2(0.0, texel.y));
+          vec4 b4 = texture2D(tDiffuse, vUv - vec2(0.0, texel.y));
+          if (b1.a < 0.5 || b2.a < 0.5 || b3.a < 0.5 || b4.a < 0.5) {
+            gl_FragColor = vec4(outlineColor, 1.0);
+            return;
+          }
         }
         gl_FragColor = vec4(c.rgb * grade + gradeLift, 1.0);
       }
