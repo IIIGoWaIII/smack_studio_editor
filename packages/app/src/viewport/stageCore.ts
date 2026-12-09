@@ -715,16 +715,24 @@ export function createStage(host: HTMLDivElement): StageState {
       //   full ring IoU 86.4%  line work 9978 (+14%)
       // The reference's weight sits between the half and full ring; a 1-px ring is the smallest step
       // the art resolution allows, so half density is the finest control available.
+      // Scored at 0/40/64 with the overlay excluded to 2 art px, overlay on both sides. Dark line work
+      // (shipped: 8774 / 7813 / 5428) by ring density:
+      //   none  6344 / ...                 (-28%)
+      //   half  6795 / ...                 (-23%)
+      //   2/3   7414 / 5459 / 3203         (-17% / -30% / -41%)
+      //   full  10077 / 7426 / 4830        (+15% / -5% / -11%)   <- default
+      // The full ring is the only density that tracks the reference at oblique yaw, where thin line
+      // work is what the compressed art is mostly made of; it costs about a point of mask IoU.
       outlineOn: {
         value: /[?&]outline=outside/.test(typeof location !== 'undefined' ? location.search : '')
           ? 1
           : /[?&]outline=none/.test(typeof location !== 'undefined' ? location.search : '')
             ? 0
-            : /[?&]outline=full/.test(typeof location !== 'undefined' ? location.search : '')
-              ? 2
-              : /[?&]outline=half/.test(typeof location !== 'undefined' ? location.search : '')
-                ? 3
-                : 4,
+            : /[?&]outline=half/.test(typeof location !== 'undefined' ? location.search : '')
+              ? 3
+              : /[?&]outline=two3/.test(typeof location !== 'undefined' ? location.search : '')
+                ? 4
+                : 2,
       },
       // Grade fitted to the shipped 3D capture at one pixel per art pixel: on flat art pixels the
       // shipped render sits within a few units of ours, and the measured signed delta (dR +0.6, dG
@@ -890,14 +898,18 @@ export function createStage(host: HTMLDivElement): StageState {
         // The rig goes into an art-resolution target sized to the whole viewport, then is upscaled
         // with nearest sampling: that is what keeps every art pixel a crisp block, the same way the
         // 2D composite does, without cropping.
-        const scale = Math.max(1, Math.min(8, Math.floor((state.pxPerUnit * CANVAS_UNITS) / CANVAS_PX)));
+        // Art-pass supersampling. Tried at 2x2 to recover the dark line work that oblique yaw eats, and
+        // measured not to help (7469 vs 7414 at yaw 0, 5055 vs 5459 at yaw 40), so the pass stays at one
+        // target texel per art pixel; `?artsupersample=N` keeps the experiment available.
+        const ss = Math.max(1, Math.min(4, Number(/[?&]artsupersample=(\d+)/.exec(params)?.[1] ?? 1)));
+        const artPx = (state.pxPerUnit * CANVAS_UNITS) / CANVAS_PX;
+        const scale = Math.max(1, Math.min(8, Math.floor(artPx / ss)));
         const qw = Math.max(1, Math.ceil(state.buffer.w / scale));
         const qh = Math.max(1, Math.ceil(state.buffer.h / scale));
         if (quantTarget.width !== qw || quantTarget.height !== qh) quantTarget.setSize(qw, qh);
         // The outline ring is one ART pixel, not one target texel: with a target coarser than the art
         // a single-texel tap shrinks the ring below a pixel at high zoom and stretches it along the
         // compressed axis at an oblique yaw.
-        const artPx = (state.pxPerUnit * CANVAS_UNITS) / CANVAS_PX;
         const ringTexels = Math.max(1, Math.round(artPx / scale));
         (quantQuad.material as THREE.ShaderMaterial).uniforms.texel!.value.set(ringTexels / qw, ringTexels / qh);
 
