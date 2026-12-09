@@ -251,6 +251,12 @@ function buildRelief(
       // Signed: the front shell puffs toward the camera, the back shell away from it.
       uMaxDepth: { value: sign * maxDepthUnits },
       uRelief: { value: relief },
+      // One atlas texel, for the interior-line-weight tap. `?lineweight=` sets how far a pixel adjacent
+      // to the art's own dark line work is pulled towards it (0 disables).
+      uAtlasTexel: { value: new THREE.Vector2(1 / albedoSize.w, 1 / albedoSize.h) },
+      uLineWeight: {
+        value: Math.max(0, Math.min(1, Number(/[?&]lineweight=([\d.]+)/.exec(typeof location !== 'undefined' ? location.search : '')?.[1] ?? 0))),
+      },
     },
     vertexShader: `
       attribute float aHeight;
@@ -269,6 +275,8 @@ function buildRelief(
     `,
     fragmentShader: `
       uniform sampler2D uAtlas;
+      uniform vec2 uAtlasTexel;
+      uniform float uLineWeight;
       varying vec2 vUv;
       void main() {
         vec4 c = texture2D(uAtlas, vUv);
@@ -276,6 +284,27 @@ function buildRelief(
         // shipped rig-detail view shows the drawn pixels unchanged at every angle (Unlit + the
         // dynamic outline), which is also what makes the 3D view read as the same art as 2D.
         if (c.a < 0.5) discard;
+        // Interior line weight. Measured against the shipped capture, the dark-pixel count we miss at
+        // oblique angles sits *inside* the silhouette, not at its edge: a screen-space ring can only
+        // reach the edge, and adding it there raises the count while lowering the overlap. This thickens
+        // the art's own dark line work one texel inward instead. Neighbours are alpha-tested so the
+        // transparent gutter around each cell cannot masquerade as dark line work.
+        if (uLineWeight > 0.001) {
+          float m = dot(c.rgb, vec3(0.299, 0.587, 0.114));
+          if (m > 0.22) {
+            vec4 s1 = texture2D(uAtlas, vUv + vec2(uAtlasTexel.x, 0.0));
+            vec4 s2 = texture2D(uAtlas, vUv - vec2(uAtlasTexel.x, 0.0));
+            vec4 s3 = texture2D(uAtlas, vUv + vec2(0.0, uAtlasTexel.y));
+            vec4 s4 = texture2D(uAtlas, vUv - vec2(0.0, uAtlasTexel.y));
+            float d1 = s1.a < 0.5 ? 1.0 : dot(s1.rgb, vec3(0.299, 0.587, 0.114));
+            float d2 = s2.a < 0.5 ? 1.0 : dot(s2.rgb, vec3(0.299, 0.587, 0.114));
+            float d3 = s3.a < 0.5 ? 1.0 : dot(s3.rgb, vec3(0.299, 0.587, 0.114));
+            float d4 = s4.a < 0.5 ? 1.0 : dot(s4.rgb, vec3(0.299, 0.587, 0.114));
+            if (min(min(d1, d2), min(d3, d4)) < 0.22) {
+              c.rgb = mix(c.rgb, vec3(0.06, 0.06, 0.07), uLineWeight);
+            }
+          }
+        }
         gl_FragColor = c;
       }
     `,
