@@ -722,7 +722,9 @@ export function createStage(host: HTMLDivElement): StageState {
             ? 0
             : /[?&]outline=full/.test(typeof location !== 'undefined' ? location.search : '')
               ? 2
-              : 3,
+              : /[?&]outline=half/.test(typeof location !== 'undefined' ? location.search : '')
+                ? 3
+                : 4,
       },
       // Grade fitted to the shipped 3D capture at one pixel per art pixel: on flat art pixels the
       // shipped render sits within a few units of ours, and the measured signed delta (dR +0.6, dG
@@ -770,7 +772,13 @@ export function createStage(host: HTMLDivElement): StageState {
           vec4 b3 = texture2D(tDiffuse, vUv + vec2(0.0, texel.y));
           vec4 b4 = texture2D(tDiffuse, vUv - vec2(0.0, texel.y));
           bool edge = b1.a < 0.5 || b2.a < 0.5 || b3.a < 0.5 || b4.a < 0.5;
-          bool keep = outlineOn < 2.5 || mod(floor(vUv.x * 256.0) + floor(vUv.y * 256.0), 2.0) < 0.5;
+          float phase = mod(floor(vUv.x * 256.0) + 2.0 * floor(vUv.y * 256.0), 3.0);
+          bool keep =
+            outlineOn < 2.5
+              ? true
+              : outlineOn < 3.5
+                ? mod(floor(vUv.x * 256.0) + floor(vUv.y * 256.0), 2.0) < 0.5
+                : phase < 1.6;
           if (edge && keep) {
             gl_FragColor = vec4(outlineColor, 1.0);
             return;
