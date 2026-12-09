@@ -709,12 +709,20 @@ export function createStage(host: HTMLDivElement): StageState {
       // plain/no-ring IoU 82.1% dark 10312, plain/inside 82.3% 9964, scaledUp/no-ring 84.4% 5759,
       // scaledUp/inside 83.1% 9270 - against the capture's 8774. The inside ring over the scaledUp art
       // is the only combination that satisfies both (line work within 6%), so that is the default.
+      // Scored with the gizmo excluded out to 2 art px, overlay on both sides (shipped line-work 8774):
+      //   no ring   IoU 87.1%  line work 6344 (-28%)
+      //   half ring IoU 87.3%  line work 6795 (-23%)   <- default
+      //   full ring IoU 86.4%  line work 9978 (+14%)
+      // The reference's weight sits between the half and full ring; a 1-px ring is the smallest step
+      // the art resolution allows, so half density is the finest control available.
       outlineOn: {
         value: /[?&]outline=outside/.test(typeof location !== 'undefined' ? location.search : '')
           ? 1
           : /[?&]outline=none/.test(typeof location !== 'undefined' ? location.search : '')
             ? 0
-            : 2,
+            : /[?&]outline=full/.test(typeof location !== 'undefined' ? location.search : '')
+              ? 2
+              : 3,
       },
       // Grade fitted to the shipped 3D capture at one pixel per art pixel: on flat art pixels the
       // shipped render sits within a few units of ours, and the measured signed delta (dR +0.6, dG
@@ -754,12 +762,16 @@ export function createStage(host: HTMLDivElement): StageState {
         }
         if (outlineOn > 1.5) {
           // Inside ring: an art pixel with a transparent 4-neighbour becomes the outline, so the ring
-          // eats the silhouette's edge instead of adding to it.
+          // eats the silhouette's edge instead of adding to it. Mode 3 draws it on half the ring pixels
+          // (a checkerboard): the reference's line-work weight sits between "no ring" and "full ring",
+          // and at art resolution one pixel is the smallest step, so density is the only finer control.
           vec4 b1 = texture2D(tDiffuse, vUv + vec2(texel.x, 0.0));
           vec4 b2 = texture2D(tDiffuse, vUv - vec2(texel.x, 0.0));
           vec4 b3 = texture2D(tDiffuse, vUv + vec2(0.0, texel.y));
           vec4 b4 = texture2D(tDiffuse, vUv - vec2(0.0, texel.y));
-          if (b1.a < 0.5 || b2.a < 0.5 || b3.a < 0.5 || b4.a < 0.5) {
+          bool edge = b1.a < 0.5 || b2.a < 0.5 || b3.a < 0.5 || b4.a < 0.5;
+          bool keep = outlineOn < 2.5 || mod(floor(vUv.x * 256.0) + floor(vUv.y * 256.0), 2.0) < 0.5;
+          if (edge && keep) {
             gl_FragColor = vec4(outlineColor, 1.0);
             return;
           }

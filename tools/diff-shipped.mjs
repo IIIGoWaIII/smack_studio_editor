@@ -178,13 +178,17 @@ const s = masks(shipArt);
  *  captures have the bone overlay drawn over the character, and its exact shape is editor chrome, so
  *  it must not be scored as an art difference. */
 const gizmo = (() => {
+  // The pale blade is only part of the overlay: it has a dark rim, and an inside outline puts that rim on
+  // the art's own edge pixels, so a 1-px dilation leaves a ring of gizmo in the score.
+  // SMACK_GIZMO_DILATE widens the exclusion so the amount the overlay accounts for can be measured.
+  const dilate = Math.max(1, Number(process.env.SMACK_GIZMO_DILATE ?? 1));
   const g = new Uint8Array(W * H);
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       const j = y * W + x;
       if (!a.blade[j] && !s.blade[j]) continue;
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -dilate; dy <= dilate; dy++) {
+        for (let dx = -dilate; dx <= dilate; dx++) {
           const nx = x + dx;
           const ny = y + dy;
           if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
