@@ -1073,10 +1073,12 @@ function updateBoneBlades(state: StageState, cam: THREE.Camera): void {
     // blade is about a third of the bone's length across at the head, tapers to a point, and runs a
     // little past the bone's tip, which is how the shipped gizmo reads on long bones.
     const tip = seg.tail.clone().sub(seg.head).multiplyScalar(1.12).add(seg.head);
-    bladeQuad(seg.head, tip, 0.21, 0.07, RIM);
-    bladeQuad(seg.head, tip, 0.15, 0.015, seg.color);
+    // Widths fitted to the shipped gizmo at one pixel per art pixel: its blades cover 249 art px on
+    // this pose, so the fill is sized to land on that rather than guessed.
+    bladeQuad(seg.head, tip, 0.079, 0.026, RIM);
+    bladeQuad(seg.head, tip, 0.056, 0.008, seg.color);
     // Joint disc, a camera-facing square at the head.
-    const r = 0.075;
+    const r = 0.048;
     quad(
       seg.head.clone().addScaledVector(right, -r).addScaledVector(upAxis, -r),
       seg.head.clone().addScaledVector(right, r).addScaledVector(upAxis, -r),
