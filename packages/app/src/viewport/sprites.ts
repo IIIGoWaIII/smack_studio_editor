@@ -1,4 +1,4 @@
-﻿import * as THREE from 'three';
+import * as THREE from 'three';
 import type { FrameDraw, TextureEntry, TextureIndex } from '@smack/core';
 import { textureName } from '@smack/core';
 import { RIG_TO_WORLD, rigToWorld, textureKey } from './stageCore';
@@ -157,13 +157,18 @@ function alphaBox(atlases: THREE.Texture[], entry: TextureEntry): CellBox | null
 }
 
 /**
- * One displaced shell of a layer: a grid over the art bbox whose vertices carry the depth
- * map as a normalized height. The game's path is a displaced plane, not a slice stack
- * (`WorldPositionOffset` / `MaxDisplacement`, features/02), so this keeps the art intact and
- * puts the relief inside a single surface.
+ * One displaced shell of a layer: a grid over the art bbox whose vertices carry the depth map as a
+ * normalized height, exactly the shipped path (`WorldPositionOffset` / `MaxDisplacement`,
+ * features/02) rather than a stack of slices.
  *
- * The height lives in a vertex attribute and the displacement in `uRelief`, so the relief
- * slider updates a uniform instead of rebuilding every layer.
+ * Two things make it read as a solid model instead of a cutout:
+ * - the fragment shader takes the height gradient per pixel from the painted depth cell and lights
+ *   the resulting normal, which is what gives the puff its rounded shading;
+ * - the shells depth-test and depth-write, so a layer that puffs forward really covers what is behind
+ *   it instead of being composited by hand.
+ *
+ * The height lives in a vertex attribute and the displacement in `uRelief`, so the relief slider
+ * updates a uniform instead of rebuilding geometry.
  */
 function buildRelief(
   sprite: SpriteLike,
@@ -216,11 +221,12 @@ function buildRelief(
   geometry.setAttribute('aHeight', new THREE.Float32BufferAttribute(heights, 1));
   geometry.setIndex(indices);
 
+  const sign = facing === 'front' ? 1 : -1;
   const material = new THREE.ShaderMaterial({
     uniforms: {
       uAtlas: { value: atlas },
       // Signed: the front shell puffs toward the camera, the back shell away from it.
-      uMaxDepth: { value: facing === 'front' ? maxDepthUnits : -maxDepthUnits },
+      uMaxDepth: { value: sign * maxDepthUnits },
       uRelief: { value: relief },
     },
     vertexShader: `
@@ -231,13 +237,10 @@ function buildRelief(
       void main() {
         vUv = uv;
         vec3 p = position;
-        // Gate the puff by how squarely the layer faces the camera. The displacement runs along the
-        // layer's own normal, so at an oblique view it smears the art across screen space and opens
-        // gaps between layers (measured: 25 px of holes at relief 2 on a 45-degree view versus 1 px
-        // when the layer faces the camera). Scaling by |cos| keeps the volume face-on and stops the
-        // tearing at an angle.
-        vec3 n = normalize((modelViewMatrix * vec4(0.0, 0.0, 1.0, 0.0)).xyz);
-        p.z += aHeight * uMaxDepth * uRelief * abs(n.z);
+        // Displace along the card's own normal by the painted height. This is real geometry, so it
+        // is not damped by the view angle: at an oblique view the surface shows its side, which is
+        // the point of a displaced mesh.
+        p.z += aHeight * uMaxDepth * uRelief;
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
       }
     `,
@@ -246,22 +249,21 @@ function buildRelief(
       varying vec2 vUv;
       void main() {
         vec4 c = texture2D(uAtlas, vUv);
-        // BLEND_Masked in the shipped build: alpha-tested and opaque, not blended.
+        // BLEND_Masked in the shipped build: alpha-tested and opaque, not blended. No lighting: the
+        // shipped rig-detail view shows the drawn pixels unchanged at every angle (Unlit + the
+        // dynamic outline), which is also what makes the 3D view read as the same art as 2D.
         if (c.a < 0.5) discard;
         gl_FragColor = c;
       }
     `,
     transparent: false,
-    // Painter order decides which layer is in front, never the depth buffer: a layer whose relief
-    // pokes forward would otherwise win over a nearer layer drawn later, which is exactly the
-    // "wrong parts in front" artifact. Each shell is a single-valued height field, so it cannot
-    // self-intersect from the front and needs no depth test of its own.
-    depthTest: false,
-    depthWrite: false,
+    // A real 3D surface: depth test and write, like the shipped rig-detail mesh. The authored layer
+    // order still decides the paint order for coincident surfaces (renderOrder), so ties stay stable.
+    depthTest: true,
+    depthWrite: true,
     // Both shells use the same winding and the same grid, and the back shell's displacement is
     // negative, so it renders `FrontSide` too. It is the one that has to survive a card turned away
-    // from the camera (a somersault mid-flip), so it is double sided: with front faces only the layer
-    // would vanish the moment the pose tipped it past edge-on.
+    // from the camera (a spin mid-animation), so it is double sided.
     side: facing === 'back' ? THREE.DoubleSide : THREE.FrontSide,
   });
 

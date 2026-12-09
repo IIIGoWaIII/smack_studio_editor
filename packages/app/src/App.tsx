@@ -66,7 +66,7 @@ export function App() {
   const [showDepth, setShowDepth] = useState(false);
   const [pickedBone, setPickedBone] = useState<number | null>(null);
   const [space, setSpace] = useState<'local' | 'world'>('local');
-  const [relief, setRelief] = useState(2);
+  const [relief, setRelief] = useState(0);
   // Authored depth separates layers by up to 4 rig units, and the head carries -0.96 of that: at a
   // wide yaw it slides a few art pixels off the neck and the character reads as detached. The tilted
   // views scale the whole spread (0 = one flat stack, 1 = full authored depth); the default keeps the

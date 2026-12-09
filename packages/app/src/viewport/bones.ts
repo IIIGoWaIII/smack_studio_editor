@@ -6,7 +6,8 @@ import type { StageState } from './stageCore';
 
 // Raw hex, converted per rebuild: a Color built at module load is converted with colour
 // management still enabled, which made the markers render as dark blue against the unlit rig.
-const BONE_COLOR_HEX = 0x7fd0ff;
+// The shipped gizmo is a pale blue-white blade with a dark rim, drawn over the art.
+const BONE_COLOR_HEX = 0xd6ecff;
 const BONE_SELECTED_HEX = 0xffcc57;
 
 export interface BonePickUserData {
@@ -16,6 +17,11 @@ export interface BonePickUserData {
 function boneTip(bone: WorldBone, zScale: number): THREE.Vector3 {
   const tip = rotate(bone.worldQuat, { x: bone.length, y: 0, z: 0 });
   return rigToWorld(bone.world.x + tip.x, bone.world.y + tip.y, (bone.world.z + tip.z) * zScale);
+}
+
+export interface BoneSegments {
+  /** Head (the bone's own origin) and tail in viewport world space, for the blade gizmo. */
+  items: { head: THREE.Vector3; tail: THREE.Vector3; color: THREE.Color }[];
 }
 
 export function rebuildBones(
@@ -31,10 +37,7 @@ export function rebuildBones(
   state.boneRoot.visible = showBones;
   if (!showBones) return;
 
-  const positions: number[] = [];
-  const colors: number[] = [];
-  const pointPositions: number[] = [];
-  const pointColors: number[] = [];
+  state.boneSegments = [];
 
   // Rebuild pick meshes pool
   // Remove extras
@@ -53,15 +56,7 @@ export function rebuildBones(
     const color = new THREE.Color().setHex(isSel ? BONE_SELECTED_HEX : BONE_COLOR_HEX, THREE.LinearSRGBColorSpace);
     const tip = boneTip(bone, zs);
     const head = rigToWorld(bone.world.x, bone.world.y, bone.world.z * zs);
-    // line
-    positions.push(head.x, head.y, head.z, tip.x, tip.y, tip.z);
-    colors.push(color.r, color.g, color.b, color.r, color.g, color.b);
-    // joint point
-    pointPositions.push(head.x, head.y, head.z);
-    pointColors.push(color.r, color.g, color.b);
-    // tip point small as well
-    pointPositions.push(tip.x, tip.y, tip.z);
-    pointColors.push(color.r * 0.7, color.g * 0.7, color.b * 0.7);
+    state.boneSegments.push({ head: head.clone(), tail: tip.clone(), color });
 
     let pick = state.bonePick[i];
     if (!pick) {
@@ -82,22 +77,6 @@ export function rebuildBones(
   for (let i = bones.length; i < state.bonePick.length; i++) {
     state.bonePick[i]!.visible = false;
   }
-
-  state.boneLines.geometry.dispose();
-  const lineGeom = new THREE.BufferGeometry();
-  lineGeom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  lineGeom.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  state.boneLines.geometry = lineGeom;
-  (state.boneLines.material as THREE.LineBasicMaterial).vertexColors = true;
-  (state.boneLines.material as THREE.LineBasicMaterial).needsUpdate = true;
-
-  state.bonePoints.geometry.dispose();
-  const pointGeom = new THREE.BufferGeometry();
-  pointGeom.setAttribute('position', new THREE.Float32BufferAttribute(pointPositions, 3));
-  pointGeom.setAttribute('color', new THREE.Float32BufferAttribute(pointColors, 3));
-  state.bonePoints.geometry = pointGeom;
-  (state.bonePoints.material as THREE.PointsMaterial).vertexColors = true;
-  (state.bonePoints.material as THREE.PointsMaterial).needsUpdate = true;
 
   // Blender-style selection gizmo: head sphere, tapered body, tail sphere and a direction
   // arrow along the chain (the reference in the task shows head/tail plus chain direction).

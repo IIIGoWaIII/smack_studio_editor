@@ -108,10 +108,15 @@ pixel-exact.
 
 Rules that keep the stack readable:
 
-- **Fixed planes.** The cards stay in the world, so they foreshorten with the orbit and read as
-  geometry rather than as sprites swivelling to face you. `?bb=yaw|full` switches to billboarding;
-  it lines the art up perfectly but every card then turns independently, which looks like the layers
-  came off the skeleton.
+- **The art is unlit.** The shipped rig-detail view keeps the drawn pixels exactly as painted at every
+  angle (an unlit material plus the dynamic outline); a normal-mapped puff was tried here and made the
+  character read as a different drawing, so the tilted views pass the albedo straight through and the
+  light only reaches the room.
+- **Fixed planes.** The cards stay in the world, so they foreshorten with the orbit: measured on the
+  shipped editor's own 3D captures, the character's width/height goes 0.638 -> 0.480 -> 0.278 at
+  roughly 0/40/64 degrees, i.e. cos of the orbit, and this view tracks it (0.704 -> 0.457 at 45).
+  `?bb=yaw|full` switches to billboarding; it lines the art up perfectly but every card then turns
+  independently, which looks like the layers came off the skeleton.
 - Both shells render `FrontSide`; the far one is double sided. They share the same winding and the
   same grid (the far shell's displacement is negative), so `BackSide` culled it away entirely and
   every layer behaved as a zero-thickness sheet.
@@ -126,24 +131,23 @@ Rules that keep the stack readable:
   unbound. Per-joint out-of-plane rotation is still projected away: Ari's left leg sits 93 degrees out
   of plane against its bind, and applying that turns the leg art edge-on. The flat 2D composite keeps
   the projected read for the same reason.
-- **No depth test on the layers.** A layer whose relief pokes forward would win against a nearer
-  layer drawn later, which is the "wrong parts in front in 3D" artifact. Painter order decides, and
-  each shell is a single-valued height field, so it cannot self-intersect from the front.
-- **Relief is bounded to 1 rig unit per side** (`RELIEF_MAX_UNITS`) before the multiplier. The shipped
+- **A real depth buffer.** The shells depth-test and depth-write, like the shipped rig-detail mesh, so
+  a layer that puffs forward really covers what is behind it instead of being composited by hand.
+- **Relief is off by default and bounded to 1 rig unit per side** before its multiplier. The shipped
   maxDepth reaches 2.3 rig units on an 8.9-unit character, and a front/back pair then separates by
-  more than 4 units: measured on the five shipped characters that ghosts a second silhouette and
-  shifts parts by up to 12 art pixels. Measured safe caps per character: Ari 1.02, Lotus 0.51, Tate
-  0.83, Spry 0.56, Granite 1.08. The slider is the multiplier itself, `0..2`, default `2` ("twice
-  the shipped physical scale"), so the clamped 1 unit becomes 2 at the default.
+  more than 4 units: measured on five characters that ghosts a second silhouette and shifts parts by
+  up to 12 art pixels. The slider is the multiplier itself, `0..2`, and the shipped captures show no
+  visible puff, so the default is 0.
 - **The depth spread defaults to 0.4, not 1.** Layers sit at different depths, and a layer whose depth
   differs from its neighbour's slides sideways (yaw) and vertically (pitch) by that difference: Ari's
   head carries `depthOffset` -96.30, i.e. 0.96 rig units, and at the 55-degree yaw limit that is
-  4.3 art px off the neck at the full spread - the "head detaches in 3D" report. Nothing can keep both
-  full parallax and the neck closed; measured at relief 0, yaw 40, pitch -30, the layer centroids
-  relative to the torso move by 1.4 px (head) at spread 0.4 versus 4.6 px at 1.0. The slider reaches 1
+  4.3 art px off the neck at the full spread - the "head detaches in 3D" report. The slider reaches 1
   for anyone who wants the authored spread back.
-- Relief is scaled by `abs(dot(layer normal, view))`, and orbit is clamped to 35 degrees of pitch and
-  55 of yaw: a stack ~1.4 units deep stops reading as a character past that.
+- Orbit is clamped to 35 degrees of pitch and 88 of yaw. The shipped 3D camera goes round to nearly
+  side-on (its reference captures reach ~64 degrees and keep going), so the yaw stop is where the
+  cards are effectively edge-on rather than at 55.
+- The bone overlay is drawn as the shipped gizmo does: a pale tapered blade with a dark rim and a disc
+  at the joint, rebuilt in the camera plane every frame so it always faces the viewer.
 
 ## World axes
 

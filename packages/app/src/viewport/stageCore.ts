@@ -1,4 +1,4 @@
-﻿import * as THREE from 'three';
+import * as THREE from 'three';
 import type { FrameDraw, TextureEntry } from '@smack/core';
 
 /** The game's three editor cameras (features/01, features/02): a flat front view, an
@@ -66,8 +66,10 @@ export interface StageState {
   rigCam: THREE.OrthographicCamera;
   persp: THREE.PerspectiveCamera;
   sprites: Map<string, SpriteEntry>;
-  boneLines: THREE.LineSegments;
-  bonePoints: THREE.Points;
+  /** Pale tapered blades for the bone overlay, rebuilt in the camera plane every frame. */
+  boneBlades: THREE.Mesh;
+  /** Head/tail of every bone in viewport world space, filled by rebuildBones. */
+  boneSegments: { head: THREE.Vector3; tail: THREE.Vector3; color: THREE.Color }[];
   bonePick: THREE.Mesh[];
   boneDirection: THREE.Group;
   raycaster: THREE.Raycaster;
@@ -140,17 +142,20 @@ export const MAX_CANVAS_SCALE = 24;
  *  frustum, so each cell is perspective-sheared against itself and the layers stop lining up
  *  with the 2D composite. 30 deg keeps the same framing at a distance the room is built for. */
 const FOV_3D = 30;
-/** Default three-quarter angles. 2.5d is the same orbit clamped to a shallow tilt. */
-const YAW_DEG = 25;
-const PITCH_DEG = -20;
+/** Default three-quarter angles for 2.5d, and the face-on default for 3d. The shipped editor's 3D
+ *  camera opens square onto the character (its default 3D shots are indistinguishable from 2D apart
+ *  from the room), so 3D starts at yaw 0 with the room's authored -8 degree tilt. */
+const YAW_DEG = 0;
+const PITCH_DEG = -8;
 const YAW_25D_DEG = 20;
 const PITCH_25D_DEG = -15;
 /** 2.5d and 3d pitch limits. A layer stack seen from too steep an angle collapses to its top edges:
- *  past ~35 degrees the character stops reading as a character. Yaw is bounded for the same reason,
- *  at the point where a layer is still more than half as wide as it is face-on. */
+ *  past ~35 degrees the character stops reading as a character. 3D yaw goes to just under a right
+ *  angle because the shipped editor's 3D camera does: its reference shots go round to nearly
+ *  side-on, where the fixed cards are foreshortened almost to nothing. */
 export const MAX_TILT = 35 * (Math.PI / 180);
 export const MAX_YAW_25D = 30 * (Math.PI / 180);
-export const MAX_YAW_3D = 55 * (Math.PI / 180);
+export const MAX_YAW_3D = 88 * (Math.PI / 180);
 /** Back wall distance from the rig plane (module scope: the wall grid is anchored to it). */
 const WALL_Z = -7;
 /** Rig units per grid cell. Grows with a smaller default zoom: the room camera derives its fov
@@ -590,21 +595,21 @@ export function createStage(host: HTMLDivElement): StageState {
 
   const boneDirection = new THREE.Group();
   boneRoot.add(boneDirection);
-  const boneLines = new THREE.LineSegments(
+  // One mesh holds every bone blade: light fill over a dark rim, drawn in the camera plane by
+  // updateBoneBlades so it always faces the viewer like the shipped gizmo.
+  const boneBlades = new THREE.Mesh(
     new THREE.BufferGeometry(),
-    new THREE.LineBasicMaterial({ color: BONE_COLOR, depthTest: false, depthWrite: false, transparent: true, opacity: 0.75 }),
+    new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      depthTest: false,
+      depthWrite: false,
+      transparent: true,
+      side: THREE.DoubleSide,
+    }),
   );
-  boneLines.frustumCulled = false;
-  boneLines.renderOrder = 10000;
-  boneRoot.add(boneLines);
-
-  const bonePoints = new THREE.Points(
-    new THREE.BufferGeometry(),
-    new THREE.PointsMaterial({ color: BONE_COLOR, size: 5, sizeAttenuation: false, depthTest: false, depthWrite: false, transparent: true, opacity: 0.9 }),
-  );
-  bonePoints.frustumCulled = false;
-  bonePoints.renderOrder = 10001;
-  boneRoot.add(bonePoints);
+  boneBlades.frustumCulled = false;
+  boneBlades.renderOrder = 10001;
+  boneRoot.add(boneBlades);
 
   // The shipped editor renders the rig into a 256x256 target, then upscales it with nearest
   // sampling and adds a 1-px outline. That is what keeps rotated pixel art crisp
@@ -788,8 +793,8 @@ export function createStage(host: HTMLDivElement): StageState {
     rigCam,
     persp,
     sprites: new Map(),
-    boneLines,
-    bonePoints,
+    boneBlades,
+    boneSegments: [],
     bonePick: [],
     boneDirection,
     raycaster: new THREE.Raycaster(),
@@ -807,6 +812,7 @@ export function createStage(host: HTMLDivElement): StageState {
     pointerDown: null,
     render: () => {
       syncCamera(state);
+      updateBoneBlades(state, activeCamera(state));
       const params = typeof location !== 'undefined' ? location.search : '';
       // Calibration view (?bare=1): the composited rig alone on the flat clear colour, so its
       // silhouette can be measured exactly instead of guessed from a colour mask over the room.
@@ -918,10 +924,8 @@ export function createStage(host: HTMLDivElement): StageState {
     dispose: () => {
       for (const e of state.sprites.values()) disposeSprite(e);
       state.sprites.clear();
-      boneLines.geometry.dispose();
-      (boneLines.material as THREE.Material).dispose();
-      bonePoints.geometry.dispose();
-      (bonePoints.material as THREE.Material).dispose();
+      boneBlades.geometry.dispose();
+      (boneBlades.material as THREE.Material).dispose();
       for (const m of state.bonePick) {
         m.geometry.dispose();
         (m.material as THREE.Material).dispose();
@@ -1016,6 +1020,64 @@ function billboardSprites(state: StageState, cam: THREE.Camera): void {
       if (base) mesh.quaternion.premultiply(base);
     }
   }
+}
+
+/** The shipped editor draws each bone as a pale tapered blade with a dark rim, always facing the
+ *  camera, with a bright disc at the joint. Thin lines read as debug scaffolding next to that, so the
+ *  blades are rebuilt in the camera's image plane whenever the view or the pose changes. */
+function updateBoneBlades(state: StageState, cam: THREE.Camera): void {
+  const blade = state.boneBlades;
+  const view = cam.getWorldDirection(new THREE.Vector3()).normalize();
+  const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0).normalize();
+  const upAxis = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1).normalize();
+  const pos: number[] = [];
+  const col: number[] = [];
+  const RIM = new THREE.Color(0x0b0f14);
+
+  const quad = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, d: THREE.Vector3, colour: THREE.Color): void => {
+    for (const v of [a, b, c, a, c, d]) {
+      pos.push(v.x, v.y, v.z);
+      col.push(colour.r, colour.g, colour.b);
+    }
+  };
+
+  const bladeQuad = (head: THREE.Vector3, tail: THREE.Vector3, halfHead: number, halfTail: number, colour: THREE.Color): void => {
+    const dir = tail.clone().sub(head);
+    if (dir.lengthSq() < 1e-8) return;
+    dir.normalize();
+    const side = new THREE.Vector3().crossVectors(dir, view);
+    if (side.lengthSq() < 1e-8) side.copy(right);
+    side.normalize();
+    quad(
+      head.clone().addScaledVector(side, -halfHead),
+      head.clone().addScaledVector(side, halfHead),
+      tail.clone().addScaledVector(side, halfTail),
+      tail.clone().addScaledVector(side, -halfTail),
+      colour,
+    );
+  };
+
+  for (const seg of state.boneSegments) {
+    // Dark rim first, then the pale blade inside it: the shipped gizmo is outlined like the art.
+    bladeQuad(seg.head, seg.tail, 0.165, 0.055, RIM);
+    bladeQuad(seg.head, seg.tail, 0.115, 0.012, seg.color);
+    // Joint disc, a camera-facing square at the head.
+    const r = 0.075;
+    quad(
+      seg.head.clone().addScaledVector(right, -r).addScaledVector(upAxis, -r),
+      seg.head.clone().addScaledVector(right, r).addScaledVector(upAxis, -r),
+      seg.head.clone().addScaledVector(right, r).addScaledVector(upAxis, r),
+      seg.head.clone().addScaledVector(right, -r).addScaledVector(upAxis, r),
+      seg.color,
+    );
+  }
+
+  blade.geometry.dispose();
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geom.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  blade.geometry = geom;
+  blade.visible = state.boneRoot.visible && state.boneSegments.length > 0;
 }
 
 function orderSpriteLayers(state: StageState, cam: THREE.Camera): void {
@@ -1152,7 +1214,7 @@ export function setStageMode(state: StageState, next: StageMode): void {
  *
  * The frustum is the art canvas itself: 26 rig units across 256 texels, so one art pixel is
  * exactly one target texel at every zoom level. Zoom and pan act on the composite, never on
- * this camera â€” that is what keeps art pixels from being resampled. */
+ * this camera — that is what keeps art pixels from being resampled. */
 function syncRigCamera(state: StageState): THREE.Camera {
   const half = CANVAS_UNITS / 2;
   const cz = ROOM_CENTER_Z + RIG_UP;

@@ -506,9 +506,10 @@ art bbox for the front (`_depth_0`, +`maxDepthFront`) and one for the back (`_de
 -`maxDepthBack`). Each vertex carries the depth map as a normalized height attribute, sampled
 through the plain→scaledUp bbox remap; the albedo is sampled nearest, so the art stays crisp.
 The height is displaced in the vertex shader by `uMaxDepth * uRelief`, so the relief slider
-(0..2, default 2) updates a uniform instead of rebuilding geometry. At relief 1 the shipped
-physical scale is `maxDepth * 26/256`, i.e. 0.4..1.8 rig units per side before the per-layer
-1-unit clamp, and the default doubles that.
+updates a uniform instead of rebuilding geometry. The fragment shader passes the albedo through
+unlit, because the shipped rig-detail view shows the drawn pixels unchanged at every angle; the
+slider defaults to 0 (the shipped captures show no visible puff) and reaches 2 for volume. The
+shells depth-test and depth-write like a real mesh.
 
 The cards stay in the world (fixed planes); `?bb=yaw|full` switches to billboarding for a flat
 look. The depth spread is attenuated by the `depth` slider, default 0.4, because at the full authored
