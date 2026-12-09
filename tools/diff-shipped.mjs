@@ -33,8 +33,10 @@ const chrome = spawn(CHROME, [
 /** Opaque-ish art: brightness above the room's mid tones. Run with the room at the same hue on both
  *  sides (`?hue=92`) so the comparison is like for like. */
 const isArt = (r, g, b) => r + g + b > 210;
-/** The editor's pale-blue bone blade, and nothing else in either capture. */
-const isBlade = (r, g, b) => b > r + 8 && b > 170 && g > 170 && r > 120;
+/** The editor's bone blade: a warm off-white, rgb(212,211,194) in the shipped capture. Measured there
+ *  rather than assumed, and the test is warm-and-pale so the cyan room glow and the pale blue this used
+ *  to be cannot be counted. */
+const isBlade = (r, g, b) => r + g + b > 560 && r >= g && g >= b && r - b < 45 && r > 150;
 
 try {
   for (let i = 0; i < 80; i++) {

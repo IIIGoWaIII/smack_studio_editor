@@ -6,8 +6,9 @@ import type { StageState } from './stageCore';
 
 // Raw hex, converted per rebuild: a Color built at module load is converted with colour
 // management still enabled, which made the markers render as dark blue against the unlit rig.
-// The shipped gizmo is a pale blue-white blade with a dark rim, drawn over the art.
-const BONE_COLOR_HEX = 0xd6ecff;
+// Sampled from the shipped capture's own blades: rgb(212,211,194), a warm off-white - not the pale
+// blue this used to be.
+const BONE_COLOR_HEX = 0xd4d3c2;
 const BONE_SELECTED_HEX = 0xffcc57;
 
 export interface BonePickUserData {

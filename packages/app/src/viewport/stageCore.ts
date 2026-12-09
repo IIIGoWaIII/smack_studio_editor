@@ -1104,10 +1104,10 @@ function updateBoneBlades(state: StageState, cam: THREE.Camera): void {
     // this pose, so the fill is sized to land on that rather than guessed.
     // Widths fitted to the shipped gizmo's coverage at one pixel per art pixel: 269 art px shipped on
     // this pose, 238 ours at the previous width, so +13% of fill closes it.
-    bladeQuad(seg.head, tip, 0.094, 0.031, RIM);
-    bladeQuad(seg.head, tip, 0.066, 0.01, seg.color);
+    bladeQuad(seg.head, tip, 0.33, 0.10, RIM);
+    bladeQuad(seg.head, tip, 0.24, 0.03, seg.color);
     // Joint disc, a camera-facing square at the head.
-    const r = 0.056;
+    const r = 0.165;
     quad(
       seg.head.clone().addScaledVector(right, -r).addScaledVector(upAxis, -r),
       seg.head.clone().addScaledVector(right, r).addScaledVector(upAxis, -r),
