@@ -715,14 +715,19 @@ export function createStage(host: HTMLDivElement): StageState {
       //   full ring IoU 86.4%  line work 9978 (+14%)
       // The reference's weight sits between the half and full ring; a 1-px ring is the smallest step
       // the art resolution allows, so half density is the finest control available.
-      // Scored at 0/40/64 with the overlay excluded to 2 art px, overlay on both sides. Dark line work
-      // (shipped: 8774 / 7813 / 5428) by ring density:
-      //   none  6344 / ...                 (-28%)
-      //   half  6795 / ...                 (-23%)
-      //   2/3   7414 / 5459 / 3203         (-17% / -30% / -41%)
-      //   full  10077 / 7426 / 4830        (+15% / -5% / -11%)   <- default
-      // The full ring is the only density that tracks the reference at oblique yaw, where thin line
-      // work is what the compressed art is mostly made of; it costs about a point of mask IoU.
+﻿        // Line work (shipped 8774 / 7813 / 5428) by albedo x ring density, overlay excluded to 2 art px,
+        // overlay on both sides. Mask widths are 55/39/23 x 85 on both sides in every cell:
+        //   scaledUp + none   6344 /    - /     -    (-28% /    - /    -)   IoU 87.1 /    -  /    -
+        //   scaledUp + half   6795 /    - /     -    (-23% /    - /    -)   IoU 87.3 /    -  /    -
+        //   scaledUp + 2/3    7414 / 5459 /  3203    (-17% / -30% / -41%)  IoU 87.4 / 83.5 / 75.1
+        //   scaledUp + full  10077 / 7426 /  4830    (+15% /  -5% / -11%)  IoU 86.2 / 82.1 / 70.8
+        //   plain    + none  11100 / 7101 /  4000    (+27% /  -9% / -26%)  IoU 86.0 / 81.2 / 71.7
+        //   plain    + 2/3   10862 / 7131 /  4243    (+24% /  -9% / -22%)  IoU 86.3 / 80.7 / 71.5
+        //   plain    + full  10690 / 7857 /  4972    (+22% /  +1% /  -8%)  IoU 86.4 / 78.8 / 70.2
+        // Best mean line-work error is a tie: scaledUp+full and plain+full at ~10%. Neither holds within
+        // 10% at every angle - yaw 0 wants roughly 0.85 of the full ring, yaw 64 wants slightly more than
+        // full - so no single density tracks the reference across the orbit. scaledUp+full is the default
+        // because its mask IoU is better at the oblique angles for the same line-work error.
       outlineOn: {
         value: /[?&]outline=outside/.test(typeof location !== 'undefined' ? location.search : '')
           ? 1
