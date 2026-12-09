@@ -715,35 +715,31 @@ export function createStage(host: HTMLDivElement): StageState {
       //   full ring IoU 86.4%  line work 9978 (+14%)
       // The reference's weight sits between the half and full ring; a 1-px ring is the smallest step
       // the art resolution allows, so half density is the finest control available.
-﻿﻿﻿        // Line work (shipped 8774 / 7813 / 5428), overlay excluded to 2 art px, overlay on both sides.
+﻿﻿﻿﻿        // Line work (shipped 8774 / 7813 / 5428), overlay excluded to 2 art px, overlay on both sides.
         // Mask widths 55/39/23 x 85 on both sides in every cell below.
-        // Fixed-density ring over the scaledUp cell:
-        //   2/3   7414 / 5459 /  3203   (-17% / -30% / -41%)   IoU 87.4 / 83.5 / 75.1
-        //   5/6   8927 / 6416 /  4070   ( +2% / -18% / -25%)   IoU 86.7 / 80.2 / 73.6
-        //   full 10077 / 7426 /  4830   (+15% /  -5% / -11%)   IoU 86.2 / 82.1 / 70.8
-        // With the ring radius scaled by 1/cos(yaw)^0.6:
-        //   full 10077 / 8141 /  5603   (+15% /  +4% /  +3%)   IoU 86.2 / 80.8 / 65.0   <- default
-        //   5/6  8927 / 6682 /  4898   ( +2% / -15% / -10%)   IoU 86.7 / 80.4 / 70.3
-        // The curve fixes the oblique angles, because a card seen at an angle is compressed on one axis so
-        // its line work covers proportionally more of the silhouette. What no single setting does is meet
-        // all three: yaw 0 wants about 0.85 of a full ring, 40 and 64 want about 0.96, so the front view
-        // and the side views disagree. Full plus the curve has the best mean error and the best oblique
-        // match, and stays the default; `?outline=` and `?ringcurve=` keep every variant scoreable.
+        // Fixed density, fixed ring width:
+        //   full 10077 / 7426 / 4830   (+15% /  -5% / -11%)   IoU 86.2 / 82.1 / 70.8
+        // Ring width scaled by 1/cos(yaw)^0.6:
+        //   full 10077 / 8141 / 5603   (+15% /  +4% /  +3%)   IoU 86.2 / 80.8 / 65.0
+        // Density 5/6 -> full by 40 deg, on top of that width curve - the default:
+        //   adaptive 8927 / 8141 / 5603 ( +2% /  +4% /  +3%)  IoU 86.7 / 80.8 / 65.0
+        // The count now tracks within 5% everywhere, and the width curve is what fixes the oblique angles:
+        // a card seen at an angle is compressed on one axis, so its line work covers proportionally more of
+        // the silhouette. What the ring cannot do is recover the yaw-64 mask IoU (65.0 against 70.8 for the
+        // thinner ring): the extra dark pixels the count wants are pixels the reference has bright, so at
+        // oblique angles its darkness is interior line work, not silhouette edge, and a screen-space ring
+        // can only reach the edge. `?outline=`, `?ringcurve=` and `?ringdensity=` keep every variant scoreable.
       outlineOn: {
         value: /[?&]outline=outside/.test(typeof location !== 'undefined' ? location.search : '')
           ? 1
           : /[?&]outline=none/.test(typeof location !== 'undefined' ? location.search : '')
             ? 0
-            : /[?&]outline=half/.test(typeof location !== 'undefined' ? location.search : '')
-              ? 3
-              : /[?&]outline=two3/.test(typeof location !== 'undefined' ? location.search : '')
-                ? 4
-                : /[?&]outline=four5/.test(typeof location !== 'undefined' ? location.search : '')
-                  ? 5
-                  : /[?&]outline=five6/.test(typeof location !== 'undefined' ? location.search : '')
-                    ? 6
-                    : 2,
+            : 2,
       },
+      // Ring density: 5/6 of the ring pixels at the front, rising to all of them by 40 degrees of orbit,
+      // where the compressed art needs the full ring. `?outline=none|outside` pin the mode and
+      // `?ringdensity=N` pins the density, so every variant stays scoreable.
+      uRingDensity: { value: 0.8333 },
       // Grade fitted to the shipped 3D capture at one pixel per art pixel: on flat art pixels the
       // shipped render sits within a few units of ours, and the measured signed delta (dR +0.6, dG
       // +5.9, dB -2.7, tone ~200) is cancelled here by scaling those channels.
@@ -762,6 +758,7 @@ export function createStage(host: HTMLDivElement): StageState {
       uniform vec2 texel;
       uniform vec3 outlineColor;
       uniform float outlineOn;
+      uniform float uRingDensity;
       uniform vec3 grade;
       uniform vec3 gradeLift;
       varying vec2 vUv;
@@ -790,21 +787,10 @@ export function createStage(host: HTMLDivElement): StageState {
           vec4 b3 = texture2D(tDiffuse, vUv + vec2(0.0, texel.y));
           vec4 b4 = texture2D(tDiffuse, vUv - vec2(0.0, texel.y));
           bool edge = b1.a < 0.5 || b2.a < 0.5 || b3.a < 0.5 || b4.a < 0.5;
-          float gx = floor(vUv.x * 256.0);
-          float gy = floor(vUv.y * 256.0);
-          float diagonal = gx + 2.0 * gy;
-          bool keep;
-          if (outlineOn < 2.5) {
-            keep = true; // full ring
-          } else if (outlineOn < 3.5) {
-            keep = mod(gx + gy, 2.0) < 0.5; // 1/2
-          } else if (outlineOn < 4.5) {
-            keep = mod(diagonal, 3.0) < 1.6; // 2/3
-          } else if (outlineOn < 5.5) {
-            keep = mod(diagonal, 5.0) < 3.6; // 4/5
-          } else {
-            keep = mod(diagonal, 6.0) < 4.6; // 5/6
-          }
+          float diagonal = floor(vUv.x * 256.0) + 2.0 * floor(vUv.y * 256.0);
+          // Density is a continuous dither over six levels: 5/6 of the ring pixels at the front, all of
+          // them by 40 degrees of orbit, where the compressed art needs the full ring.
+          bool keep = mod(diagonal, 6.0) < uRingDensity * 6.0 - 0.0001;
           if (edge && keep) {
             gl_FragColor = vec4(outlineColor, 1.0);
             return;
@@ -939,6 +925,13 @@ export function createStage(host: HTMLDivElement): StageState {
         const ringScale = Math.max(1, Math.min(2.6, Math.pow(1 / cosYaw, ringCurve)));
         const ringTexels = Math.max(1, (artPx / scale) * ringScale);
         (quantQuad.material as THREE.ShaderMaterial).uniforms.texel!.value.set(ringTexels / qw, ringTexels / qh);
+        // Density rises with the orbit: 5/6 at the front, full by 40 degrees. Pinned by ?ringdensity=.
+        const yawDeg = Math.abs(state.orbit.yaw) * (180 / Math.PI);
+        const pinned = Number(/[?&]ringdensity=([\d.]+)/.exec(params)?.[1] ?? NaN);
+        const density = Number.isFinite(pinned)
+          ? Math.max(0, Math.min(1, pinned))
+          : 5 / 6 + (1 - 5 / 6) * Math.min(1, yawDeg / 40);
+        (quantQuad.material as THREE.ShaderMaterial).uniforms.uRingDensity!.value = density;
 
         // Room first, at device resolution, so the backdrop keeps its soft grid.
         for (const obj of room) obj.visible = !bare;
