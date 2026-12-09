@@ -114,6 +114,7 @@ function planeNormalAngle(a: Quat, b: Quat): number {
 
 // ---------- modes ----------
 function nearest(): void {
+  const worst: Array<{ margin: number; where: string }> = [];
   let nearestFrames = 0;
   let selectedFrames = 0;
   let distinctFrames = 0;
@@ -121,6 +122,8 @@ function nearest(): void {
   let nearestNonZeroDistinct = 0;
   let selectedIsArgmin = 0;
   let selectedIsArgminDistinct = 0;
+  let selectedTies = 0;
+  let selectedDistinct = 0;
   let confidentNonZero = 0;
   let selectedFar = 0;
   let selectedFarDistinct = 0;
@@ -176,6 +179,11 @@ function nearest(): void {
             }
             if (best !== 0 && angles[0]! - angles[best]! > 5) cConfident++;
             if (best !== 0 && angles[0]! - angles[best]! > 5) confidentNonZero++;
+            if (best !== 0 && angles[0]! - angles[best]! > 20)
+              worst.push({
+                margin: angles[0]! - angles[best]!,
+                where: `${name} ${anim.name} f${anim.animationRigKeyframesDict_keys[values.indexOf(value)]} ${layer.name} cfg0 vs ${configs[best].uniqueId} (${configs[best].name}) a0=${angles[0]!.toFixed(0)} aBest=${angles[best]!.toFixed(0)}`,
+              });
             nearestFrames++;
             if (distinct) distinctFrames++;
           } else if (fd.layerConfigState === 'LAYERCONFIGSTATE_SelectedConfig') {
@@ -192,12 +200,18 @@ function nearest(): void {
                 selectedIsArgmin++;
                 cSelArgmin++;
                 if (distinct) selectedIsArgminDistinct++;
+                if (angles[chosen]! >= min - 1e-3 && angles.filter((a) => a <= min + 1e-3).length > 1) selectedTies++;
               }
               if (angles[chosen]! > min + 10) {
                 selectedFar++;
                 cSelFar++;
+                worst.push({
+                  margin: -(angles[chosen]! - min),
+                  where: `SELECTED ${name} ${anim.name} ${layer.name} chose ${configs[chosen].uniqueId} (${configs[chosen].name}) a=${angles[chosen]!.toFixed(0)} min=${min.toFixed(0)}`,
+                });
               }
               if (distinct) cSel++;
+              if (distinct) selectedDistinct++;
             }
           }
         }
@@ -214,8 +228,10 @@ function nearest(): void {
   );
   console.log(
     `TOTAL selected layer-frames ${selectedFrames}, chosen == argmin ${selectedIsArgmin} (${((100 * selectedIsArgmin) / selectedFrames).toFixed(1)}%), ` +
-      `chosen >10deg from nearest ${selectedFar}`,
+      `on layers with distinct orientations ${selectedIsArgminDistinct} of ${selectedDistinct}, ties ${selectedTies}, chosen >10deg from nearest ${selectedFar}`,
   );
+  worst.sort((a, b) => b.margin - a.margin);
+  console.log(`worst NearestConfig cases:\n  ${worst.slice(0, 12).map((w) => `${w.margin.toFixed(0).padStart(3)}deg ${w.where}`).join('\n  ')}`);
   void localIsArgmin;
   void normalIsArgmin;
   void maxDistinctConfigs;
@@ -324,6 +340,21 @@ function rotation(): void {
   }
   console.log('layerConfigState:', [...states.entries()].sort((a, b) => b[1] - a[1]));
   console.log('layerRotationMode:', [...modes.entries()].sort((a, b) => b[1] - a[1]));
+  // Which layers use None, and in what config state?
+  const noneLayers = new Map<string, number>();
+  for (const name of characters()) {
+    const doc = load(name);
+    for (const anim of doc.animations)
+      for (const v of anim.animationRigKeyframesDict_values ?? [])
+        for (const c of v.contentList ?? [])
+          for (const fd of c.layerFrameDatas ?? [])
+            if (fd.layerRotationMode !== 'LAYERCONFIGROTATION_Full') {
+              const key = `${name}/${fd.layerUniqueId}/${fd.layerRotationMode}/${fd.layerConfigState}`;
+              noneLayers.set(key, (noneLayers.get(key) ?? 0) + 1);
+            }
+  }
+  console.log('non-Full rotationMode by layer:');
+  for (const [k, n] of [...noneLayers.entries()].sort((a, b) => b[1] - a[1]).slice(0, 20)) console.log(`  ${n.toString().padStart(4)} ${k}`);
 }
 
 function maxdepth(): void {
@@ -395,6 +426,93 @@ function pivots(): void {
       }
   }
   console.log(`configs ${configs}, back-side pivot differs in ${differ}, layers affected ${layersOneSide}, layers carrying back-side values ${layersBoth}`);
+}
+
+/** Compare the in-plane quaternion component (what we rotate the 2D quad by) with the
+ *  screen-space angle of the bone's rotated X axis (what a projection would give). */
+function projangle(): void {
+  const diffs: number[] = [];
+  const perLayer = new Map<string, { n: number; sum: number; max: number }>();
+  let frames = 0;
+  for (const name of characters()) {
+    const doc = load(name);
+    const rig = doc.animationRigs[0];
+    if (!rig) continue;
+    const bind = computeSkeleton(rig, rig.bindTransformList.map(transformToPose), { parentTip: false });
+    const layers = new Map<string, any>(rig.animationRigLayers.map((l: any) => [l.uniqueId, l]));
+    for (const anim of doc.animations)
+      for (const value of anim.animationRigKeyframesDict_values ?? []) {
+        const content = value.contentList?.[0];
+        if (!content?.boneTransformList) continue;
+        const skel = computeSkeleton(rig, content.boneTransformList.map(transformToPose), { parentTip: false });
+        const done = new Set<string>();
+        for (const fd of content.layerFrameDatas ?? []) {
+          if (done.has(fd.layerUniqueId)) continue;
+          done.add(fd.layerUniqueId);
+          const layer = layers.get(fd.layerUniqueId);
+          if (!layer) continue;
+          const cfg = layer.configurationList[0];
+          const bone = skel.get(cfg.boneIndices[0]);
+          const bb = bind.get(cfg.boneIndices[0]);
+          if (!bone || !bb) continue;
+          const delta = normalizeQuat(mulQuat(bone.worldQuat, conjQuat(bb.worldQuat)));
+          const a = (2 * Math.atan2(delta.z, delta.w) * 180) / Math.PI;
+          const vx = 1 - 2 * (delta.y * delta.y + delta.z * delta.z);
+          const vy = 2 * (delta.x * delta.y + delta.w * delta.z);
+          const b = (Math.atan2(vy, vx) * 180) / Math.PI;
+          let d = Math.abs(a - b) % 360;
+          if (d > 180) d = 360 - d;
+          diffs.push(d);
+          frames++;
+          const k = `${name}/${layer.name}`;
+          const cur = perLayer.get(k) ?? { n: 0, sum: 0, max: 0 };
+          cur.n++;
+          cur.sum += d;
+          cur.max = Math.max(cur.max, d);
+          perLayer.set(k, cur);
+        }
+      }
+  }
+  diffs.sort((a, b) => a - b);
+  const q = (p: number): number => diffs[Math.min(diffs.length - 1, Math.floor(p * diffs.length))]!;
+  console.log(`layer-frames ${frames}; |in-plane quat angle - projected X angle| p50 ${q(0.5).toFixed(1)} p90 ${q(0.9).toFixed(1)} p99 ${q(0.99).toFixed(1)} max ${diffs[diffs.length - 1]!.toFixed(1)} deg`);
+  console.log(`frames with diff > 5deg: ${diffs.filter((d) => d > 5).length} (${((100 * diffs.filter((d) => d > 5).length) / diffs.length).toFixed(1)}%), > 15deg: ${diffs.filter((d) => d > 15).length}`);
+  const worst = [...perLayer.entries()].sort((a, b) => b[1].sum / b[1].n - a[1].sum / a[1].n);
+  console.log('worst layers by mean diff:');
+  for (const [k, v] of worst.slice(0, 12)) console.log(`  ${(v.sum / v.n).toFixed(1).padStart(6)} mean ${String(v.max.toFixed(0)).padStart(4)} max  ${k}`);
+}
+
+async function texindex(charName: string): Promise<void> {
+  const idx = await indexOf(charName);
+  const names = new Map<string, number>();
+  for (const e of idx.entries) names.set(e.name, (names.get(e.name) ?? 0) + 1);
+  const dups = [...names.entries()].filter(([, n]) => n > 1);
+  console.log(`${charName}: entries ${idx.entries.length} unique names ${names.size} duplicates ${dups.length}`);
+  if (dups.length) console.log(`  dup examples: ${dups.slice(0, 8).map(([n, c]) => `${n}x${c}`).join(' ')}`);
+  const fam = (n: string): string => {
+    if (/_scaledUp_[01]$/.test(n)) return 'scaledUp';
+    if (/_depth_[01]$/.test(n)) return 'depth';
+    if (/_boneWeight_[01]$/.test(n)) return 'boneWeight';
+    if (/_[01]$/.test(n)) return 'albedo';
+    if (/^Baked_Animation_/.test(n)) return 'baked';
+    if (/^staticSprite/.test(n)) return 'staticSprite';
+    return 'other';
+  };
+  const groups = new Map<string, TextureEntry[]>();
+  for (const e of idx.entries) {
+    const k = fam(e.name);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k)!.push(e);
+  }
+  for (const [k, list] of groups) {
+    const sizes = new Map<string, number>();
+    for (const e of list) sizes.set(`${e.w}x${e.h}`, (sizes.get(`${e.w}x${e.h}`) ?? 0) + 1);
+    const atlases = [...new Set(list.map((e) => e.atlasIndex))].sort();
+    const tags = [...new Set(list.map((e) => e.tag))];
+    console.log(
+      `  ${k.padEnd(12)} n=${String(list.length).padStart(5)} atlas=${atlases.join('/')} tags=${tags.join('/')} sizes=${[...sizes.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4).map(([s, n]) => `${s}x${n}`).join(' ')}`,
+    );
+  }
 }
 
 // ---------- pixel modes ----------
@@ -525,6 +643,63 @@ async function baked(charName: string, animName: string, frame: number): Promise
   const idx = await indexOf(charName);
   const anim = doc.animations.find((a) => a.name === animName);
   if (!anim) throw new Error(`no animation ${animName}`);
+  if (process.env.CONTENT) {
+    const keys: number[] = anim.animationRigKeyframesDict_keys;
+    let ki = keys.indexOf(frame);
+    if (ki < 0) for (let i = 0; i < keys.length; i++) if (keys[i]! <= frame) ki = i;
+    const list = anim.animationRigKeyframesDict_values[ki].contentList;
+    const n = Number(process.env.CONTENT);
+    list.unshift(list.splice(Math.min(n, list.length - 1), 1)[0]);
+    console.log(`  CONTENT experiment: using contentList entry ${n} as entry 0 (of ${list.length})`);
+  }
+  if (process.env.NEAREST === '1' || process.env.FORCE0 === '1') {
+    // Experiment: resolve NearestConfig the way the SelectedConfig labels say the game does
+    // (nearest bind orientation), by rewriting the content this frame samples.
+    const rig = doc.animationRigs[0];
+    const layers = new Map<string, any>(rig.animationRigLayers.map((l: any) => [l.uniqueId, l]));
+    const keys: number[] = anim.animationRigKeyframesDict_keys;
+    let ki = keys.indexOf(frame);
+    if (ki < 0) for (let i = 0; i < keys.length; i++) if (keys[i]! <= frame) ki = i;
+    const content = anim.animationRigKeyframesDict_values[ki].contentList[0];
+    if (process.env.FORCE0 === '1') {
+      let forced = 0;
+      for (const fd of content.layerFrameDatas) {
+        const layer = layers.get(fd.layerUniqueId);
+        if (!layer || layer.configurationList.length < 2) continue;
+        if (fd.layerConfigState === 'LAYERCONFIGSTATE_SelectedConfig') {
+          fd.activeConfigUniqueId = layer.configurationList[0].uniqueId;
+          forced++;
+        }
+      }
+      console.log(`  FORCE0 experiment: ${forced} SelectedConfig layer(s) forced to config 0`);
+    }
+    const skel = computeSkeleton(rig, content.boneTransformList.map(transformToPose), { parentTip: false });
+    let changed = 0;
+    for (const fd of content.layerFrameDatas) {
+      if (process.env.NEAREST !== '1') break;
+      if (fd.layerConfigState !== 'LAYERCONFIGSTATE_NearestConfig') continue;
+      const layer = layers.get(fd.layerUniqueId);
+      if (!layer || layer.configurationList.length < 2) continue;
+      let best = 0;
+      let bestAngle = Infinity;
+      layer.configurationList.forEach((c: any, i: number) => {
+        const q = configBindQuat(c);
+        const bone = skel.get(c.boneIndices[0]);
+        if (!q || !bone) return;
+        const ang = quatAngle(bone.worldQuat, q);
+        if (ang < bestAngle) {
+          bestAngle = ang;
+          best = i;
+        }
+      });
+      if (best !== 0) {
+        fd.layerConfigState = 'LAYERCONFIGSTATE_SelectedConfig';
+        fd.activeConfigUniqueId = layer.configurationList[best].uniqueId;
+        changed++;
+      }
+    }
+    console.log(`  NEAREST experiment: ${changed} layer(s) switched from config 0`);
+  }
   const at = anim.bakedSpriteKeyframesDict_keys.indexOf(frame);
   if (at < 0) throw new Error(`frame ${frame} not baked (keys ${anim.bakedSpriteKeyframesDict_keys[0]}..${anim.bakedSpriteKeyframesDict_keys.at(-1)})`);
   const bv = anim.bakedSpriteKeyframesDict_values[at];
@@ -550,47 +725,338 @@ async function baked(charName: string, animName: string, frame: number): Promise
     console.log('  our draw: null');
     return;
   }
+  // Rasterise our composite at 1 px per art px in a 384x384 scratch canvas. Coordinates are the
+  // 256-cell px space (top-left origin) shifted by OFF.
+  const W = 384;
+  const H = 384;
+  const OFF = 64;
+  const mask = new Uint8Array(W * H);
+  const col = new Uint8Array(W * H * 3);
   const u = 26 / 256;
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const s of draw.sprites) {
-    const rad = 2 * Math.atan2(s.quat.z, s.quat.w);
-    const cos = Math.abs(Math.cos(rad));
-    const sin = Math.abs(Math.sin(rad));
-    const rx = (s.width / 2) * cos + (s.height / 2) * sin;
-    const ry = (s.width / 2) * sin + (s.height / 2) * cos;
-    minX = Math.min(minX, s.centerX - rx);
-    maxX = Math.max(maxX, s.centerX + rx);
-    minY = Math.min(minY, s.centerY - ry);
-    maxY = Math.max(maxY, s.centerY + ry);
+  if (process.env.ANGLE === 'projected' || process.env.ANGLE === 'projy') {
+    // A/B test: rotate the quad by the projected screen-space angle of the bone's X (or Y)
+    // axis instead of the in-plane quaternion component.
+    const rig = doc.animationRigs[0];
+    const bindSkel = computeSkeleton(rig, rig.bindTransformList.map(transformToPose), { parentTip: false });
+    const keys: number[] = anim.animationRigKeyframesDict_keys;
+    let ki = keys.indexOf(frame);
+    if (ki < 0) for (let i = 0; i < keys.length; i++) if (keys[i]! <= frame) ki = i;
+    const content = anim.animationRigKeyframesDict_values[ki].contentList[0];
+    const skel = computeSkeleton(rig, content.boneTransformList.map(transformToPose), { parentTip: false });
+    let changed = 0;
+    for (const s of draw.sprites) {
+      const layer = rig.animationRigLayers.find((l: any) => l.uniqueId === s.layerId);
+      const cfg = layer?.configurationList[s.configIndex];
+      if (!cfg) continue;
+      const bone = skel.get(cfg.boneIndices[0]);
+      const bb = bindSkel.get(cfg.boneIndices[0]);
+      if (!bone || !bb) continue;
+      const delta = normalizeQuat(mulQuat(bone.worldQuat, conjQuat(bb.worldQuat)));
+      const src = process.env.ANGLE === 'projy' ? [0, 1, 0] : [1, 0, 0];
+      const tx = 2 * (delta.y * src[2]! - delta.z * src[1]!);
+      const ty = 2 * (delta.z * src[0]! - delta.x * src[2]!);
+      const tz = 2 * (delta.x * src[1]! - delta.y * src[0]!);
+      const vx = src[0]! + delta.w * tx + (delta.y * tz - delta.z * ty);
+      const vy = src[1]! + delta.w * ty + (delta.z * tx - delta.x * tz);
+      const angle = (Math.atan2(vy, vx) * 180) / Math.PI - (process.env.ANGLE === 'projy' ? 90 : 0);
+      const rad = (angle * Math.PI) / 180 / 2;
+      s.quat = { x: 0, y: 0, z: Math.sin(rad), w: Math.cos(rad) };
+      changed++;
+    }
+    console.log(`  ANGLE experiment (${process.env.ANGLE}): ${changed} sprite rotations replaced`);
   }
-  const our = { x0: minX / u + 128, x1: maxX / u + 128, y0: 128 - maxY / u, y1: 128 - minY / u };
+  const orderMode = process.env.ORDER ?? 'reversed';
+  const ordered = [...draw.sprites];
+  if (orderMode === 'authored') ordered.sort((a, b) => a.order - b.order);
+  else if (orderMode === 'depth') ordered.sort((a, b) => b.depth - a.depth || b.order - a.order);
+  else if (orderMode === 'depthneg') ordered.sort((a, b) => a.depth - b.depth || b.order - a.order);
+  const owner = new Int16Array(W * H).fill(-1);
+  for (let oi = 0; oi < ordered.length; oi++) {
+    const s = ordered[oi]!;
+    const tex = idx.byName.get(s.texture.name);
+    if (!tex) continue;
+    const c = cell(charName, tex);
+    const cx = s.centerX / u + 128 + OFF;
+    const cy = 128 - s.centerY / u + OFF;
+    const wPx = s.width / u;
+    const hPx = s.height / u;
+    // The pose quat is a rig-space (y up) rotation; in px space (y down) it is its mirror,
+    // so the inverse map to quad-local uses +theta.
+    const theta = 2 * Math.atan2(s.quat.z, s.quat.w);
+    const cos = Math.cos(theta);
+    const sin = Math.sin(theta);
+    const reach = Math.ceil(Math.hypot(wPx, hPx) / 2) + 2;
+    for (let py = Math.floor(cy - reach); py <= Math.ceil(cy + reach); py++) {
+      if (py < 0 || py >= H) continue;
+      for (let px = Math.floor(cx - reach); px <= Math.ceil(cx + reach); px++) {
+        if (px < 0 || px >= W) continue;
+        const dx = px + 0.5 - cx;
+        const dy = py + 0.5 - cy;
+        const lx = cos * dx - sin * dy;
+        const ly = sin * dx + cos * dy;
+        const uu = (lx / wPx + 0.5) * 256;
+        const vv = (ly / hPx + 0.5) * 256;
+        if (uu < 0 || vv < 0 || uu >= 256 || vv >= 256) continue;
+        const ix = Math.min(c.w - 1, Math.floor(uu * (c.w / 256)));
+        const iy = Math.min(c.h - 1, Math.floor(vv * (c.h / 256)));
+        const si = (iy * c.w + ix) * 4;
+        if (c.data[si + 3]! < 128) continue;
+        mask[py * W + px] = 1;
+        owner[py * W + px] = oi;
+        col[(py * W + px) * 3] = c.data[si]!;
+        col[(py * W + px) * 3 + 1] = c.data[si + 1]!;
+        col[(py * W + px) * 3 + 2] = c.data[si + 2]!;
+      }
+    }
+  }
+  let ox0 = W, oy0 = H, ox1 = -1, oy1 = -1;
+  const ourPts: number[] = [];
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++)
+      if (mask[y * W + x]) {
+        ourPts.push(y * W + x);
+        if (x < ox0) ox0 = x;
+        if (x > ox1) ox1 = x;
+        if (y < oy0) oy0 = y;
+        if (y > oy1) oy1 = y;
+      }
   console.log(
-    `  our composite in 256-cell px (top-left origin): ${our.x0.toFixed(1)},${our.y0.toFixed(1)}..${our.x1.toFixed(1)},${our.y1.toFixed(1)} (${(our.x1 - our.x0).toFixed(1)}x${(our.y1 - our.y0).toFixed(1)})`,
+    `  ours rasterised: ${ox1 - ox0 + 1}x${oy1 - oy0 + 1} at cell px ${ox0 - OFF},${oy0 - OFF}..${ox1 - OFF},${oy1 - OFF} (${ourPts.length} px)`,
   );
-  if (bb) {
-    const bw = bb.x1 - bb.x0 + 1;
-    const bh = bb.y1 - bb.y0 + 1;
-    const hypotheses: Array<[string, number, number]> = [
-      ['origin=canvasTL yDown', bv.x + bb.x0, bv.y + bb.y0],
-      ['origin=center yUp', 128 + bv.x + bb.x0, 128 - bv.y - bb.y1 - 1],
-      ['origin=center yDown', 128 + bv.x + bb.x0, 128 + bv.y + bb.y0],
-      ['origin=canvasTL yUp', bv.x + bb.x0, 256 - bv.y - bb.y1 - 1],
-    ];
-    for (const [label, x, y] of hypotheses) {
+  if (!bb) return;
+  // Baked mask at base position OFF,OFF (cell px 0,0), then searched.
+  const bm = new Uint8Array(W * H);
+  const bw = bb.x1 - bb.x0 + 1;
+  const bh = bb.y1 - bb.y0 + 1;
+  const bakedAt = (x: number, y: number): number[] => {
+    bm.fill(0);
+    const pts: number[] = [];
+    for (let yy = 0; yy < bh; yy++)
+      for (let xx = 0; xx < bw; xx++) {
+        const bx = x + xx;
+        const by = y + yy;
+        if (bx < 0 || by < 0 || bx >= W || by >= H) continue;
+        const a = bc.data[((bb.y0 + yy) * bc.w + bb.x0 + xx) * 4 + 3]!;
+        if (a > 127) {
+          bm[by * W + bx] = 1;
+          pts.push(by * W + bx);
+        }
+      }
+    return pts;
+  };
+  const score = (dx: number, dy: number): { both: number; iou: number } => {
+    // overlap of our points with the baked mask shifted by (dx,dy)
+    let both = 0;
+    for (const p of ourPts) {
+      const x = (p % W) - dx;
+      const y = Math.floor(p / W) - dy;
+      if (x < 0 || y < 0 || x >= W || y >= H) continue;
+      if (bm[y * W + x]) both++;
+    }
+    const iou = both / Math.max(1, ourPts.length + bakedCount - both);
+    return { both, iou };
+  };
+  let bakedCount = 0;
+  {
+    bm.fill(0);
+    for (let yy = 0; yy < bh; yy++)
+      for (let xx = 0; xx < bw; xx++) {
+        const a = bc.data[((bb.y0 + yy) * bc.w + bb.x0 + xx) * 4 + 3]!;
+        if (a > 127) {
+          bm[(yy + OFF) * W + xx + OFF] = 1;
+          bakedCount++;
+        }
+      }
+  }
+  // centroid of the baked mask at base position
+  let bcx = 0, bcy = 0;
+  for (let y = 0; y < H; y++)
+    for (let x = 0; x < W; x++)
+      if (bm[y * W + x]) {
+        bcx += x;
+        bcy += y;
+      }
+  bcx /= bakedCount;
+  bcy /= bakedCount;
+  let ocx = 0, ocy = 0;
+  for (const p of ourPts) {
+    ocx += p % W;
+    ocy += Math.floor(p / W);
+  }
+  ocx /= ourPts.length;
+  ocy /= ourPts.length;
+  const guess = { dx: Math.round(ocx - bcx), dy: Math.round(ocy - bcy) };
+  let best = { dx: 0, dy: 0, iou: -1, both: 0 };
+  for (let dy = guess.dy - 12; dy <= guess.dy + 12; dy++)
+    for (let dx = guess.dx - 12; dx <= guess.dx + 12; dx++) {
+      const s = score(dx, dy);
+      if (s.iou > best.iou) best = { dx, dy, iou: s.iou, both: s.both };
+    }
+  // baked base top-left is (OFF,OFF); best shifts it by (best.dx,best.dy)
+  const bestX = best.dx;
+  const bestY = best.dy;
+  console.log(
+    `  best baked placement: top-left cell px ${bestX},${bestY} IoU ${(100 * best.iou).toFixed(1)}% both ${best.both} oursOnly ${ourPts.length - best.both} bakedOnly ${bakedCount - best.both} (baked ${bw}x${bh}, ours ${ox1 - ox0 + 1}x${oy1 - oy0 + 1})`,
+  );
+  // Colour agreement at the best placement: interior pixels are where a wrong config
+  // (front face vs back of head) shows up while the silhouette stays identical.
+  {
+    const bcol = new Uint8Array(W * H * 3);
+    for (let yy = 0; yy < bh; yy++)
+      for (let xx = 0; xx < bw; xx++) {
+        const si = ((bb.y0 + yy) * bc.w + bb.x0 + xx) * 4;
+        if (bc.data[si + 3]! <= 127) continue;
+        const dx = xx + OFF + best.dx;
+        const dy = yy + OFF + best.dy;
+        if (dx < 0 || dy < 0 || dx >= W || dy >= H) continue;
+        bcol[(dy * W + dx) * 3] = bc.data[si]!;
+        bcol[(dy * W + dx) * 3 + 1] = bc.data[si + 1]!;
+        bcol[(dy * W + dx) * 3 + 2] = bc.data[si + 2]!;
+      }
+    let n = 0;
+    let sum = 0;
+    let big = 0;
+    let ni = 0;
+    let sumi = 0;
+    let bigi = 0;
+    let darkBaked = 0;
+    let darkOurs = 0;
+    const signed = [0, 0, 0];
+    const oursMean = [0, 0, 0];
+    const bakedMean = [0, 0, 0];
+    const samples: string[] = [];
+    const ownN = new Array(ordered.length).fill(0);
+    const ownBig = new Array(ordered.length).fill(0);
+    const ownSum = new Array(ordered.length).fill(0);
+    for (let y = 0; y < H; y++)
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        const bx = x - best.dx;
+        const by = y - best.dy;
+        if (!mask[i] || bx < 0 || by < 0 || bx >= W || by >= H) continue;
+        if (!bm[by * W + bx]) continue;
+        const d =
+          Math.abs(col[i * 3]! - bcol[i * 3]!) +
+          Math.abs(col[i * 3 + 1]! - bcol[i * 3 + 1]!) +
+          Math.abs(col[i * 3 + 2]! - bcol[i * 3 + 2]!);
+        n++;
+        sum += d;
+        if (d > 90) big++;
+        const lumB = (bcol[i * 3]! + bcol[i * 3 + 1]! + bcol[i * 3 + 2]!) / 3;
+        const lumO = (col[i * 3]! + col[i * 3 + 1]! + col[i * 3 + 2]!) / 3;
+        if (lumB < 50) darkBaked++;
+        if (lumO < 50) darkOurs++;
+        const interior =
+          mask[i - 1] && mask[i + 1] && mask[i - W] && mask[i + W] &&
+          bm[by * W + bx - 1] && bm[by * W + bx + 1] && bm[(by - 1) * W + bx] && bm[(by + 1) * W + bx];
+        if (interior) {
+          ni++;
+          sumi += d;
+          if (d > 90) bigi++;
+        }
+        const o = owner[i]!;
+        if (o >= 0) {
+          ownN[o]++;
+          ownSum[o] += d;
+          if (d > 90) ownBig[o]++;
+        }
+        for (let c = 0; c < 3; c++) {
+          signed[c]! += col[i * 3 + c]! - bcol[i * 3 + c]!;
+          oursMean[c]! += col[i * 3 + c]!;
+          bakedMean[c]! += bcol[i * 3 + c]!;
+        }
+        if (samples.length < 8 && n % 97 === 0)
+          samples.push(`(${col[i * 3]},${col[i * 3 + 1]},${col[i * 3 + 2]}) vs (${bcol[i * 3]},${bcol[i * 3 + 1]},${bcol[i * 3 + 2]})`);
+      }
+    console.log(
+      `  colour on ${n} overlapping px: mean |dRGB| ${(sum / Math.max(1, n) / 3).toFixed(1)} of 255, ${((100 * big) / Math.max(1, n)).toFixed(1)}% differ >30 per channel`,
+    );
+    console.log(
+      `  signed mean dRGB [${signed.map((v) => (v / Math.max(1, n)).toFixed(0)).join(', ')}]  ours mean [${oursMean.map((v) => (v / Math.max(1, n)).toFixed(0)).join(', ')}]  baked mean [${bakedMean.map((v) => (v / Math.max(1, n)).toFixed(0)).join(', ')}]`,
+    );
+    console.log(
+      `  interior (1px eroded) ${ni} px: mean |dRGB| ${(sumi / Math.max(1, ni) / 3).toFixed(1)}, ${((100 * bigi) / Math.max(1, ni)).toFixed(1)}% differ >30; dark pixels baked ${((100 * darkBaked) / Math.max(1, n)).toFixed(1)}% ours ${((100 * darkOurs) / Math.max(1, n)).toFixed(1)}%`,
+    );
+    console.log(`  samples ours vs baked: ${samples.join(' ')}`);
+    console.log(`  per drawn layer (only its visible pixels):`);
+    for (let o = 0; o < ordered.length; o++) {
+      const s = ordered[o]!;
+      if (!ownN[o]) continue;
       console.log(
-        `    ${label.padEnd(22)} baked at ${x},${y}  delta to ours dx=${(x - our.x0).toFixed(1)} dy=${(y - our.y0).toFixed(1)} size ${bw}x${bh} vs ${(our.x1 - our.x0).toFixed(1)}x${(our.y1 - our.y0).toFixed(1)}`,
+        `    ${s.layerName.padEnd(8)} cfg${String(s.configIndex).padEnd(2)} visible ${String(ownN[o]).padStart(4)} px  mean |dRGB| ${(ownSum[o] / ownN[o] / 3).toFixed(0).padStart(3)}  ${((100 * ownBig[o]) / ownN[o]).toFixed(0).padStart(3)}% >30`,
       );
     }
   }
+  console.log(
+    `  stored xy (${bv.x},${bv.y}) vs best baked top-left (${bestX},${bestY}) -> implied origin (${bestX - bv.x},${bestY - bv.y})`,
+  );
+  for (const [label, x, y] of [
+    ['canvasTL yDown', bv.x, bv.y],
+    ['center yUp', 128 + bv.x, 128 - bv.y - bh],
+    ['center yDown', 128 + bv.x, 128 + bv.y],
+    ['canvasTL yUp', bv.x, 256 - bv.y - bh],
+  ] as Array<[string, number, number]>) {
+    const s = score(x, y);
+    console.log(`    ${label.padEnd(14)} baked at ${x},${y} IoU ${(100 * s.iou).toFixed(1)}%`);
+  }
+  console.log(`  our layers:`);
   for (const s of draw.sprites) {
-    const rad = 2 * Math.atan2(s.quat.z, s.quat.w);
-    const cos = Math.abs(Math.cos(rad));
-    const sin = Math.abs(Math.sin(rad));
-    const rx = (s.width / 2) * cos + (s.height / 2) * sin;
-    const ry = (s.width / 2) * sin + (s.height / 2) * cos;
     console.log(
-      `    ${s.layerName.padEnd(8)} cfg${String(s.configIndex).padEnd(2)} tex ${s.texture.name.padEnd(22)} centre ${(s.centerX / u + 128).toFixed(1)},${(128 - s.centerY / u).toFixed(1)} bbox ${((s.centerX - rx) / u + 128).toFixed(1)},${(128 - (s.centerY + ry) / u).toFixed(1)}..${((s.centerX + rx) / u + 128).toFixed(1)},${(128 - (s.centerY - ry) / u).toFixed(1)}`,
+      `    ${s.layerName.padEnd(8)} cfg${String(s.configIndex).padEnd(2)} tex ${s.texture.name.padEnd(22)} centre ${(s.centerX / u + 128).toFixed(1)},${(128 - s.centerY / u).toFixed(1)}`,
     );
+  }
+  // Where the mismatch lives: distance of mismatched pixels from the other mask, and rows.
+  {
+    bm.fill(0);
+    for (let yy = 0; yy < bh; yy++)
+      for (let xx = 0; xx < bw; xx++) {
+        const a = bc.data[((bb.y0 + yy) * bc.w + bb.x0 + xx) * 4 + 3]!;
+        if (a > 127) bm[(yy + OFF) * W + xx + OFF] = 1;
+      }
+    const shifted = new Uint8Array(W * H);
+    for (let y = 0; y < H; y++)
+      for (let x = 0; x < W; x++) {
+        const bxp = x - best.dx;
+        const byp = y - best.dy;
+        if (bxp < 0 || byp < 0 || bxp >= W || byp >= H) continue;
+        if (bm[byp * W + bxp]) shifted[y * W + x] = 1;
+      }
+    const near = (m: Uint8Array, x: number, y: number, r: number): boolean => {
+      for (let dy = -r; dy <= r; dy++)
+        for (let dx = -r; dx <= r; dx++) {
+          const nx = x + dx, ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+          if (m[ny * W + nx]) return true;
+        }
+      return false;
+    };
+    const hist = (m: Uint8Array, other: Uint8Array): number[] => {
+      const h = [0, 0, 0, 0, 0];
+      for (let y = 0; y < H; y++)
+        for (let x = 0; x < W; x++) {
+          if (!m[y * W + x] || other[y * W + x]) continue;
+          let r = 0;
+          while (r < 4 && !near(other, x, y, r)) r++;
+          h[r]!++;
+        }
+      return h;
+    };
+    console.log(`  mismatch distance (1..4 px, 4=far): oursOnly ${hist(mask, shifted).join('/')}  bakedOnly ${hist(shifted, mask).join('/')}`);
+    const band = 8;
+    const rows: string[] = [];
+    for (let by = 0; by * band < H; by++) {
+      let oo = 0, bo = 0, bb = 0;
+      for (let y = by * band; y < Math.min(H, (by + 1) * band); y++)
+        for (let x = 0; x < W; x++) {
+          const o = mask[y * W + x];
+          const b = shifted[y * W + x];
+          if (o && b) bb++;
+          else if (o) oo++;
+          else if (b) bo++;
+        }
+      if (oo + bo + bb) rows.push(`row${String(by * band - OFF).padStart(4)}+${band}: both ${bb} oursOnly ${oo} bakedOnly ${bo}`);
+    }
+    console.log(`  ${rows.join('\n  ')}`);
   }
 }
 
@@ -612,6 +1078,12 @@ switch (mode) {
     break;
   case 'pivots':
     pivots();
+    break;
+  case 'projangle':
+    projangle();
+    break;
+  case 'texindex':
+    await texindex(process.argv[3] ?? 'Ari');
     break;
   case 'depthcell':
     await depthcell(process.argv[3]!, process.argv[4]!, Number(process.argv[5] ?? 0));

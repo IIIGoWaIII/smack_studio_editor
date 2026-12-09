@@ -29,12 +29,15 @@ import {
 const ROOT = 'D:/Games/SteamLibrary/steamapps/common/Smack Studio/SmackStudio/Data/Characters';
 const CELL = 256;
 const UNITS = 26;
+const PINNED_ROOT = { x: 0, y: 0 }; // set per character in run() when pinRootXY is on
 
 interface Variant {
   skipEmpty?: boolean; // empty-content keyframes are not pose keys
   rotNone?: boolean; // honour LAYERCONFIGROTATION_None
   nearestCfg?: Record<string, number>; // layerId -> forced config index for Nearest state
   contentPick?: 'first' | 'last';
+  planarDelta?: 'quat' | 'projDiff'; // project the 3D delta vs difference of projected angles
+  pinRootXY?: boolean; // keep the root bone's local x/y at bind (test: authored root motion is stage motion)
 }
 
 const PNGS = new Map<string, PNG>();
@@ -103,6 +106,10 @@ function samplePose(anim: Animation, frame: number, v: Variant): Pose | null {
   }
   const prevContent = pick(values[prev.i]!);
   if (!prevContent) return null;
+  const pinXY = (bones: ReturnType<typeof transformToPose>[]) => {
+    if (!v.pinRootXY) return bones;
+    return bones.map((b) => (b.boneIndex === 0 ? { ...b, offset: { ...b.offset, x: PINNED_ROOT.x, y: PINNED_ROOT.y } } : b));
+  };
   const nextContent = pick(values[next.i]!);
   const nextValue = values[next.i]!;
   const toView = (c: typeof prevContent) =>
@@ -114,7 +121,7 @@ function samplePose(anim: Animation, frame: number, v: Variant): Pose | null {
     }]));
   const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
   if (exact || !nextContent || next.f <= prev.f || nextValue.tweenDisabled) {
-    return { bones: prevContent.boneTransformList.map(transformToPose), layers: toView(prevContent) };
+    return { bones: pinXY(prevContent.boneTransformList.map(transformToPose)), layers: toView(prevContent) };
   }
   const t = (frame - prev.f) / (next.f - prev.f);
   const byBone = new Map(nextContent.boneTransformList.map((bt) => [bt.boneIndex, bt]));
@@ -144,7 +151,7 @@ function samplePose(anim: Animation, frame: number, v: Variant): Pose | null {
       depthOffset: lerp(a.depthOffset, b.depthOffset, t),
     };
   });
-  return { bones, layers: toView(t < 0.5 ? prevContent : nextContent) };
+  return { bones: pinXY(bones), layers: toView(t < 0.5 ? prevContent : nextContent) };
 }
 
 interface MySprite {
@@ -202,11 +209,17 @@ function buildSprites(
       pivotCache.set(pivotKey, pivot);
     }
     const pivotCell = { x: (pivot.x - 128) * unitsPerPx, y: (128 - pivot.y) * unitsPerPx };
-    const delta = normalizeQuat(mulQuat(bone.worldQuat, conjQuat(bindBone.worldQuat)));
     const rotationMode = view?.rotationMode ?? 'LAYERCONFIGROTATION_Full';
+    let planarDeg = inPlaneDegrees(normalizeQuat(mulQuat(bone.worldQuat, conjQuat(bindBone.worldQuat))));
+    if (v.planarDelta === 'projDiff') {
+      // difference of the projected absolute angles, not the projection of the 3D delta
+      let d = inPlaneDegrees(bone.worldQuat) - inPlaneDegrees(bindBone.worldQuat);
+      d = ((d % 360) + 540) % 360 - 180; // wrap to [-180, 180)
+      planarDeg = d;
+    }
     const planarQ = v.rotNone && rotationMode === 'LAYERCONFIGROTATION_None'
       ? { x: 0, y: 0, z: 0, w: 1 }
-      : quatFromDegreesZ(inPlaneDegrees(delta));
+      : quatFromDegreesZ(planarDeg);
     const sx = bone.scale.x, sy = bone.scale.y;
     const centerOffset = { x: (0 - pivotCell.x) * sx, y: (0 - pivotCell.y) * sy, z: 0 };
     const rotated = rotate(planarQ, centerOffset);
@@ -306,25 +319,24 @@ function maskBbox(buf: Uint8ClampedArray): { x0: number; y0: number; x1: number;
 
 function compare(dir: string, ours: Uint8ClampedArray, bake: Uint8ClampedArray, sprites: MySprite[]): CompareResult {
   // The bake is a tight crop of the game's 256-canvas composite. Seed the translation from
-  // the two content bboxes (bake content sits at the top-left of its buffer), then refine.
+  // the two content bboxes (bake content sits at the top-left of its buffer), then refine
+  // by maximizing mask INTERSECTION (XOR-agreement has flat plateaus and sticks).
   const ob = maskBbox(ours);
   const bb = maskBbox(bake);
   const seedX = ob ? ob.x0 - (bb?.x0 ?? 0) : 0;
   const seedY = ob ? ob.y0 - (bb?.y0 ?? 0) : 0;
+  const ourList: Array<[number, number]> = [];
+  for (let y = 0; y < CELL; y++)
+    for (let x = 0; x < CELL; x++) if (opaque(x, y, ours)) ourList.push([x, y]);
+  const bakeSet = new Set<number>();
+  for (let y = 0; y < CELL; y++)
+    for (let x = 0; x < CELL; x++) if (opaque(x, y, bake)) bakeSet.add(y * 512 + x);
   let best = { dx: seedX, dy: seedY, score: -1 };
-  for (let dy = seedY - 8; dy <= seedY + 8; dy += 1) {
-    for (let dx = seedX - 8; dx <= seedX + 8; dx += 1) {
-      let agree = 0;
-      for (let y = 0; y < CELL; y++) {
-        const by = y - dy;
-        if (by < 0 || by >= CELL) continue;
-        for (let x = 0; x < CELL; x++) {
-          const bx = x - dx;
-          if (bx < 0 || bx >= CELL) continue;
-          if (opaque(x, y, ours) === opaque(bx, by, bake)) agree++;
-        }
-      }
-      if (agree > best.score) best = { dx, dy, score: agree };
+  for (let dy = seedY - 16; dy <= seedY + 16; dy += 1) {
+    for (let dx = seedX - 16; dx <= seedX + 16; dx += 1) {
+      let n = 0;
+      for (const [x, y] of ourList) if (bakeSet.has((y - dy) * 512 + (x - dx))) n++;
+      if (n > best.score) best = { dx, dy, score: n };
     }
   }
   const { dx, dy } = best;
@@ -382,7 +394,7 @@ function compare(dir: string, ours: Uint8ClampedArray, bake: Uint8ClampedArray, 
     }
   }
   return {
-    dx, dy, iou: inter / Math.max(1, union), exact: both ? exact / both : 0, mae: both ? sum / both : 999,
+    dx, dy, iou: inter / Math.max(1, inter + oursOnly + bakeOnly), exact: both ? exact / both : 0, mae: both ? sum / both : 999,
     oursOnly, bakeOnly,
     perLayer: [...perLayer].map(([name, px]) => ({ name, cfg: sprites.find((s) => s.layerName === name)!.cfgIdx, px })).sort((a, b) => b.px - a.px).slice(0, 8),
   };
@@ -402,6 +414,11 @@ function saveCell(buf: Uint8ClampedArray, out: string, zoom = 2) {
 async function run(charName: string, animName: string, frames: number[], v: Variant, tag: string) {
   const dir = `${ROOT}/${charName}`;
   const project = JSON.parse(fs.readFileSync(`${dir}/character.txt`, 'utf8')) as CharacterProject;
+  if (v.pinRootXY) {
+    const bindRoot = project.animationRigs[0]!.bindTransformList.find((t) => t.boneIndex === 0);
+    PINNED_ROOT.x = bindRoot?.x ?? 0;
+    PINNED_ROOT.y = bindRoot?.y ?? 0;
+  }
   const index = await loadIndex(dir);
   const animIdx = project.animations.findIndex((a) => a.name === animName);
   const anim = project.animations[animIdx]!;
@@ -426,28 +443,39 @@ async function run(charName: string, animName: string, frames: number[], v: Vari
 }
 
 // ---------------- experiments ----------------
-// 1. Ari Walk@3: LAYERCONFIGROTATION_None on the head layer (Layer4) at frames 3,4,7,13.
-await run('Ari', 'Walk', [3, 7, 13], {}, 'baseline');
-await run('Ari', 'Walk', [3, 7, 13], { rotNone: true }, 'rotNone');
+export { run };
+if (!process.argv[1] || process.argv[1].replace(/\\/g, '/').endsWith('tools/research-answer-glm.ts')) {
+// 1. Planar delta semantics: projection of the 3D delta (current core code) vs
+//    difference of projected absolute angles.
+const frames = {
+  ariWalk: [3, 7, 13],
+  ariIdle: [0],
+  katsuroWalk: [99, 100, 102, 105, 110],
+  nimbiIdle: [70, 80, 90],
+};
+await run('Ari', 'Walk', frames.ariWalk, { planarDelta: 'quat' }, 'quat-delta');
+await run('Ari', 'Walk', frames.ariWalk, { planarDelta: 'projDiff' }, 'projDiff');
+await run('Ari', 'Idle', frames.ariIdle, { planarDelta: 'quat' }, 'quat-delta');
+await run('Ari', 'Idle', frames.ariIdle, { planarDelta: 'projDiff' }, 'projDiff');
+await run('Katsuro', 'Walk', frames.katsuroWalk, { planarDelta: 'quat' }, 'quat-delta');
+await run('Katsuro', 'Walk', frames.katsuroWalk, { planarDelta: 'projDiff' }, 'projDiff');
+await run('Katsuro', 'Walk', frames.katsuroWalk, { planarDelta: 'projDiff', skipEmpty: true }, 'projDiff+skipEmpty');
+await run('Nimbi', 'Idle', frames.nimbiIdle, { planarDelta: 'quat' }, 'quat-delta');
+await run('Nimbi', 'Idle', frames.nimbiIdle, { planarDelta: 'projDiff' }, 'projDiff');
+await run('Eben & Flo', 'Side strong', [10], { planarDelta: 'quat' }, 'quat-delta');
+await run('Eben & Flo', 'Side strong', [10], { planarDelta: 'projDiff' }, 'projDiff');
+await run('Eben & Flo', 'Side strong', [10], { planarDelta: 'projDiff', rotNone: true }, 'projDiff+rotNone');
 
-// 2. Ari Idle@0: NearestConfig on head (6 cfgs), hair (3), rhand (2). Try each head config.
-await run('Ari', 'Idle', [0], {}, 'nearest=cfg0');
-for (const cfg of [1, 2, 3, 4, 5]) {
-  await run('Ari', 'Idle', [0], { nearestCfg: { Layer4: cfg } }, `nearest head=cfg${cfg}`);
+// 2. rotNone on Ari Walk head.
+await run('Ari', 'Walk', frames.ariWalk, { planarDelta: 'projDiff', rotNone: true }, 'projDiff+rotNone');
+
+// 3. Nearest head configs at Ari Idle@0 under projDiff.
+for (const cfg of [0, 3]) {
+  await run('Ari', 'Idle', frames.ariIdle, { planarDelta: 'projDiff', nearestCfg: { Layer4: cfg } }, `projDiff head=cfg${cfg}`);
 }
 
-// 3. Antagon Idle (bakes on even frames only): our sampler blanks 102..133 (empty content at 101).
-await run('Antagon', 'Idle', [104, 110, 120, 132], {}, 'baseline(null-draw?)');
-await run('Antagon', 'Idle', [104, 110, 120, 132], { skipEmpty: true }, 'skipEmpty');
-await run('Antagon', 'Idle', [100, 134], {}, 'anchor-poses');
-await run('Antagon', 'Idle', [214], {}, 'empty-at-216-tail');
+// 4. Empty-content keyframes: skipEmpty under projDiff (Antagon even-frame bakes).
+await run('Antagon', 'Idle', [104, 110, 120, 132], { planarDelta: 'projDiff', skipEmpty: true }, 'projDiff+skipEmpty');
+await run('Antagon', 'Idle', [100, 134], { planarDelta: 'projDiff' }, 'projDiff-anchor');
+}
 
-// 4. Katsuro Walk (empty content at 31,77; canvas offsets 392@99, 220@100) and Nimbi Idle (empty at 68).
-await run('Katsuro', 'Walk', [96, 98, 99, 100, 102, 110], {}, 'baseline');
-await run('Katsuro', 'Walk', [96, 98, 99, 100, 102, 110], { skipEmpty: true }, 'skipEmpty');
-await run('Nimbi', 'Idle', [70, 80, 90], {}, 'baseline');
-await run('Nimbi', 'Idle', [70, 80, 90], { skipEmpty: true }, 'skipEmpty');
-
-// 5. Eben & Flo: 7 contents per keyframe. first vs last.
-await run('Eben & Flo', 'Side strong', [10, 20], { contentPick: 'first' }, 'content-first');
-await run('Eben & Flo', 'Side strong', [10, 20], { contentPick: 'last' }, 'content-last');

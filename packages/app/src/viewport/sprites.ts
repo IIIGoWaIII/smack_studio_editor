@@ -245,9 +245,22 @@ function buildRelief(
   geometry.setIndex(indices);
 
   const sign = facing === 'front' ? 1 : -1;
+  // Atlas sampling for the art pass. Nearest is the pixel-art default; `?atlasfilter=linear` clones the
+  // atlas with linear filtering for measurement, which is how the interior line placement at oblique
+  // angles can be compared against the shipped capture's.
+  const sampleAtlas =
+    typeof location !== 'undefined' && /[?&]atlasfilter=linear/.test(location.search)
+      ? (() => {
+          const clone = albedoAtlas.clone();
+          clone.minFilter = THREE.LinearFilter;
+          clone.magFilter = THREE.LinearFilter;
+          clone.needsUpdate = true;
+          return clone;
+        })()
+      : albedoAtlas;
   const material = new THREE.ShaderMaterial({
     uniforms: {
-      uAtlas: { value: albedoAtlas },
+      uAtlas: { value: sampleAtlas },
       // Signed: the front shell puffs toward the camera, the back shell away from it.
       uMaxDepth: { value: sign * maxDepthUnits },
       uRelief: { value: relief },
