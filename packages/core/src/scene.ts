@@ -7,6 +7,7 @@ import {
   mulQuat,
   normalizeQuat,
   rotate as rotateVec,
+  resolveLayerSprite,
   sampleRig,
   transformToPose,
   type SampleOptions,
@@ -160,12 +161,19 @@ export function buildFrameDraw(
     const layer = rig.animationRigLayers[layerOrder]!;
     const view = sample.layers.get(layer.uniqueId);
     if (view && !view.enabled) continue;
-    const config = layer.configurationList[0];
-    if (!config) continue;
-    const configIndex = 0;
-    const boneIndex = config.boneIndices[0];
-    const bone = boneIndex === undefined ? undefined : posedSkeleton.get(boneIndex);
-    const bindBone = boneIndex === undefined ? undefined : bindSkeleton.get(boneIndex);
+    // Which configuration the frame selects. The keyframe's layerFrameData names a config when the
+    // layer is in SelectedConfig state, and the choice is not cosmetic: Ari's Idle selects the "front
+    // on" leg art, so drawing configuration 0 there shows different artwork at the hip and legs.
+    const resolved = resolveLayerSprite(layer, view);
+    if (!resolved) {
+      skipped.push(`${layer.uniqueId}: no configuration`);
+      continue;
+    }
+    const config = resolved.config;
+    const configIndex = resolved.configIndex;
+    const boneIndex = resolved.boneIndex;
+    const bone = posedSkeleton.get(boneIndex);
+    const bindBone = bindSkeleton.get(boneIndex);
     if (!bone || !bindBone) {
       skipped.push(`${layer.uniqueId}: no bound bone`);
       continue;

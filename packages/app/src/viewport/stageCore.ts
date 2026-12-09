@@ -1127,6 +1127,14 @@ export function applyGridHue(state: StageState, degrees: number): void {
   }
 }
 
+/** Layer order for the tilted views: `stack` is the authored paint order, `depth` sorts by the layer
+ *  depth key, `depthneg` the same with the sign flipped. The shipped editor sorts actors by depth, so
+ *  this is the switch that says which one its 3D capture matches. */
+function sortMode(): 'stack' | 'depth' | 'depthneg' {
+  const m = typeof location !== 'undefined' ? /[?&]sort=(stack|depth|depthneg)/.exec(location.search) : null;
+  return (m?.[1] as 'stack' | 'depth' | 'depthneg' | undefined) ?? 'stack';
+}
+
 function orderSpriteLayers(state: StageState, cam: THREE.Camera): void {
   if (state.sprites.size === 0) return;
   // A layer is a slab: a front surface and a back surface, each with its own painted art. Which one
@@ -1136,11 +1144,17 @@ function orderSpriteLayers(state: StageState, cam: THREE.Camera): void {
   // order between layers; this only picks the surface within one layer.
   const camDir = cam.getWorldDirection(new THREE.Vector3());
   const normal = new THREE.Vector3();
-  // The authored stack decides, in every mode. Sorting by depth here reordered the hands (the head
-  // carries z = -0.96, so it painted behind everything and the hands flipped front to back), which is
-  // the "wrong parts in front in 3D" report. Depth still moves the layers for parallax; it does not
-  // decide who covers whom.
-  const list = [...state.sprites.values()].sort((a, b) => a.drawIndex - b.drawIndex);
+  // Which order decides who covers whom. The shipped editor spawns one actor per layer and lets the
+  // engine sort them by world depth, while the flat frames follow the authored layer stack; the two
+  // disagree wherever two layers sit at nearly the same depth (the hip/torso seam). The mode is a
+  // switch so the shipped 3D capture can say which one it uses: `?sort=stack|depth|depthneg`.
+  const list = [...state.sprites.values()].sort((a, b) =>
+    sortMode() === 'stack'
+      ? a.drawIndex - b.drawIndex
+      : sortMode() === 'depth'
+        ? a.depth - b.depth
+        : b.depth - a.depth,
+  );
   for (let i = 0; i < list.length; i++) {
     const entry = list[i]!;
     entry.mesh.renderOrder = 100 + i * 2 + 1;

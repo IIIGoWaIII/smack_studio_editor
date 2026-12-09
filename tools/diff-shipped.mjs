@@ -171,6 +171,28 @@ const masks = (png) => {
 const a = masks(oursArt);
 const s = masks(shipArt);
 
+/** Gizmo pixels (pale-blue blade or joint disc) on either side, dilated by one art pixel: both
+ *  captures have the bone overlay drawn over the character, and its exact shape is editor chrome, so
+ *  it must not be scored as an art difference. */
+const gizmo = (() => {
+  const g = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const j = y * W + x;
+      if (!a.blade[j] && !s.blade[j]) continue;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx;
+          const ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+          g[ny * W + nx] = 1;
+        }
+      }
+    }
+  }
+  return g;
+})();
+
 /** Blade mask for a capture, over the same art box the art comparison uses. Blades are only counted
  *  near the character: after the room's hue shifted, pale room highlights satisfied the blade colour
  *  test and doubled the count. */
@@ -278,6 +300,31 @@ void score;
 const { dx: bestDx, dy: bestDy, both, onlyOurs, onlyShip, iou } = best;
 console.log(`best alignment dx ${bestDx} dy ${bestDy}`);
 console.log(`silhouette IoU ${(100 * iou).toFixed(1)}%  both ${both}  ours only ${onlyOurs}  shipped only ${onlyShip}`);
+
+// Same comparison with the bone overlay masked out: the gizmo is chrome, so the art has to be scored
+// without it. A big jump here means the remaining mismatch was the overlay, not the character.
+{
+  let b2 = 0;
+  let oo2 = 0;
+  let os2 = 0;
+  let scored = 0;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const j = y * W + x;
+      if (gizmo[j]) continue;
+      scored++;
+      const oi = (y + bestDy) * W + (x + bestDx);
+      const inOurs = x + bestDx >= 0 && x + bestDx < oursArt.width && y + bestDy >= 0 && y + bestDy < H && a.art[oi];
+      if (inOurs && s.art[j]) b2++;
+      else if (inOurs) oo2++;
+      else if (s.art[j]) os2++;
+    }
+  }
+  const iou2 = b2 / Math.max(1, b2 + oo2 + os2);
+  console.log(
+    `art only (gizmo masked): IoU ${(100 * iou2).toFixed(1)}%  both ${b2}  ours only ${oo2}  shipped only ${os2}  scored ${scored} px`,
+  );
+}
 let bladeOurs = 0;
 let bladeShip = 0;
 let lumDiff = 0;
