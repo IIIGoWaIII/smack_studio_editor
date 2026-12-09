@@ -74,6 +74,15 @@ npx tsx tools/render-frame.ts "D:/.../Data/Characters/Ari" Idle 0 out.png
 `tools/stack-probe.ts` draws every rig layer canvas on one rect, which is how the sprite binding
 model was confirmed.
 
+`tools/compare-3d-look.mjs` is the 3D look check: it captures the editor at given orbit angles, crops
+both it and a shipped-editor capture to the character, writes a side-by-side sheet and prints each
+silhouette's width/height. The shipped 3D view keeps layers as fixed cards, so its silhouette should
+fall by cos(yaw) — that ratio is the acceptance number.
+
+```powershell
+node tools/compare-3d-look.mjs shipped-0.png 0 shipped-40.png 40 shipped-64.png 64 docs/img/compare-3d-look.png
+```
+
 ## The editor
 
 `npm run dev` opens the editor at http://localhost:5273. It has:
