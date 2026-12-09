@@ -74,10 +74,11 @@ try {
     if (b && s.mode !== '3d') { b.click(); await wait(500); }
     s.orbit.yaw = ${yaw} * Math.PI / 180;
     s.orbit.pitch = 0;
-    // Match the shipped capture's own scale exactly (7.44 device px per art px: its box is 632 px for
-    // an 85 art-pixel-tall character), so the resample to 1 px/art px does not carry a scale or phase
-    // difference between the two sides. SMACK_PPU overrides it for experiments.
-    const targetPpu = ${Number(process.env.SMACK_PPU ?? 7.44) * 256 / 26};
+    // A ppu sweep (7.0 / 7.2 / 7.44 / 7.7, see tools/README-style notes in stageCore) puts the phase
+    // uncertainty at about +/-2 IoU points per angle: yaw 0 spans 82.7-86.7, 40 spans 77.3-80.8, 64
+    // spans 65.0-68.2. 7.2 has the best mean overlap of the four, so it is the default; SMACK_PPU
+    // overrides it.
+    const targetPpu = ${Number(process.env.SMACK_PPU ?? 7.2) * 256 / 26};
     s.orbit.distance = s.buffer.h / (2 * targetPpu * Math.tan(15 * Math.PI / 180));
     const boxes = [...document.querySelectorAll('label.check')];
     const bones = boxes.find((l) => l.textContent.trim().startsWith('bones'));

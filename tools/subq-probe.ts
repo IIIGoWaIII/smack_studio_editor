@@ -693,6 +693,12 @@ async function baked(charName: string, animName: string, frame: number): Promise
         }
       });
       if (best !== 0) {
+        const angles = layer.configurationList.map((c: any) => {
+          const q = configBindQuat(c);
+          const bone = skel.get(c.boneIndices[0]);
+          return q && bone ? quatAngle(bone.worldQuat, q).toFixed(0) : '-';
+        });
+        console.log(`    switch ${layer.name}: best ${best} angles [${angles.join(',')}]`);
         fd.layerConfigState = 'LAYERCONFIGSTATE_SelectedConfig';
         fd.activeConfigUniqueId = layer.configurationList[best].uniqueId;
         changed++;
