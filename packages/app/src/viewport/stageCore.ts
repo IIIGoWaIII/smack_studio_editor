@@ -715,19 +715,16 @@ export function createStage(host: HTMLDivElement): StageState {
       //   full ring IoU 86.4%  line work 9978 (+14%)
       // The reference's weight sits between the half and full ring; a 1-px ring is the smallest step
       // the art resolution allows, so half density is the finest control available.
-﻿        // Line work (shipped 8774 / 7813 / 5428) by albedo x ring density, overlay excluded to 2 art px,
-        // overlay on both sides. Mask widths are 55/39/23 x 85 on both sides in every cell:
-        //   scaledUp + none   6344 /    - /     -    (-28% /    - /    -)   IoU 87.1 /    -  /    -
-        //   scaledUp + half   6795 /    - /     -    (-23% /    - /    -)   IoU 87.3 /    -  /    -
-        //   scaledUp + 2/3    7414 / 5459 /  3203    (-17% / -30% / -41%)  IoU 87.4 / 83.5 / 75.1
-        //   scaledUp + full  10077 / 7426 /  4830    (+15% /  -5% / -11%)  IoU 86.2 / 82.1 / 70.8
-        //   plain    + none  11100 / 7101 /  4000    (+27% /  -9% / -26%)  IoU 86.0 / 81.2 / 71.7
-        //   plain    + 2/3   10862 / 7131 /  4243    (+24% /  -9% / -22%)  IoU 86.3 / 80.7 / 71.5
-        //   plain    + full  10690 / 7857 /  4972    (+22% /  +1% /  -8%)  IoU 86.4 / 78.8 / 70.2
-        // Best mean line-work error is a tie: scaledUp+full and plain+full at ~10%. Neither holds within
-        // 10% at every angle - yaw 0 wants roughly 0.85 of the full ring, yaw 64 wants slightly more than
-        // full - so no single density tracks the reference across the orbit. scaledUp+full is the default
-        // because its mask IoU is better at the oblique angles for the same line-work error.
+﻿﻿        // Line work (shipped 8774 / 7813 / 5428) by ring density over the scaledUp cell, overlay excluded
+        // to 2 art px, overlay on both sides. Mask widths are 55/39/23 x 85 on both sides in every cell:
+        //   2/3   7414 / 5459 / 3203   (-17% / -30% / -41%)   IoU 87.4 / 83.5 / 75.1
+        //   4/5   8421 / 6311 / 3955   ( -4% / -19% / -27%)   IoU 86.5 / 80.2 / 74.5
+        //   5/6   8927 / 6416 / 4070   ( +2% / -18% / -25%)   IoU 86.7 / 80.2 / 73.6
+        //   full 10077 / 7426 / 4830   (+15% /  -5% / -11%)   IoU 86.2 / 82.1 / 70.8
+        // Plain albedo does not help: it reads 10.7-11.1k dark at yaw 0 whatever the ring density, because
+        // its own line work is already heavy. Density can match yaw 0 exactly (5/6 gives +2%) but the
+        // oblique angles want more than a full 1-px ring, which art resolution cannot express, so no single
+        // density lands within 10% at all three. Full has the best mean error and stays the default.
       outlineOn: {
         value: /[?&]outline=outside/.test(typeof location !== 'undefined' ? location.search : '')
           ? 1
@@ -737,7 +734,11 @@ export function createStage(host: HTMLDivElement): StageState {
               ? 3
               : /[?&]outline=two3/.test(typeof location !== 'undefined' ? location.search : '')
                 ? 4
-                : 2,
+                : /[?&]outline=four5/.test(typeof location !== 'undefined' ? location.search : '')
+                  ? 5
+                  : /[?&]outline=five6/.test(typeof location !== 'undefined' ? location.search : '')
+                    ? 6
+                    : 2,
       },
       // Grade fitted to the shipped 3D capture at one pixel per art pixel: on flat art pixels the
       // shipped render sits within a few units of ours, and the measured signed delta (dR +0.6, dG
@@ -785,13 +786,21 @@ export function createStage(host: HTMLDivElement): StageState {
           vec4 b3 = texture2D(tDiffuse, vUv + vec2(0.0, texel.y));
           vec4 b4 = texture2D(tDiffuse, vUv - vec2(0.0, texel.y));
           bool edge = b1.a < 0.5 || b2.a < 0.5 || b3.a < 0.5 || b4.a < 0.5;
-          float phase = mod(floor(vUv.x * 256.0) + 2.0 * floor(vUv.y * 256.0), 3.0);
-          bool keep =
-            outlineOn < 2.5
-              ? true
-              : outlineOn < 3.5
-                ? mod(floor(vUv.x * 256.0) + floor(vUv.y * 256.0), 2.0) < 0.5
-                : phase < 1.6;
+          float gx = floor(vUv.x * 256.0);
+          float gy = floor(vUv.y * 256.0);
+          float diagonal = gx + 2.0 * gy;
+          bool keep;
+          if (outlineOn < 2.5) {
+            keep = true; // full ring
+          } else if (outlineOn < 3.5) {
+            keep = mod(gx + gy, 2.0) < 0.5; // 1/2
+          } else if (outlineOn < 4.5) {
+            keep = mod(diagonal, 3.0) < 1.6; // 2/3
+          } else if (outlineOn < 5.5) {
+            keep = mod(diagonal, 5.0) < 3.6; // 4/5
+          } else {
+            keep = mod(diagonal, 6.0) < 4.6; // 5/6
+          }
           if (edge && keep) {
             gl_FragColor = vec4(outlineColor, 1.0);
             return;
