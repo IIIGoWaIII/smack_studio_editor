@@ -37,7 +37,14 @@ function warmBox(png) {
       const g = png.data[i + 1];
       const b = png.data[i + 2];
       // Warm art (skin, hair, metal) against the cool grid room, minus the white grid lines.
-      const warm = r > 120 && r - b > 30 && r - g > 10 && !(r > 225 && g > 225 && b > 215);
+      // Warm art (skin, hair, metal) against the cool room, excluding the white grid lines, the pale
+      // bone blades and the saturated editor axis gizmo (its red arm reads as warm skin otherwise).
+      const warm =
+        r > 120 &&
+        r - b > 30 &&
+        r - g > 10 &&
+        r - g < 120 &&
+        !(r > 225 && g > 225 && b > 215);
       if (!warm) continue;
       n++;
       if (x < x0) x0 = x;

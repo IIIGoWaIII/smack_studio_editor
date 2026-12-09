@@ -21,8 +21,14 @@ export function artBox(png) {
       const r = png.data[i];
       const g = png.data[i + 1];
       const b = png.data[i + 2];
-      // Warm art against the cool room, excluding the white grid lines and the pale bone blades.
-      const warm = r > 120 && r - b > 30 && r - g > 10 && !(r > 225 && g > 225 && b > 215);
+      // Warm art against the cool room, excluding the white grid lines, the pale bone blades and the
+      // editor's saturated axis gizmo (its red arm reads as warm skin otherwise and inflates the box).
+      const warm =
+        r > 120 &&
+        r - b > 30 &&
+        r - g > 10 &&
+        r - g < 120 &&
+        !(r > 225 && g > 225 && b > 215);
       if (!warm) continue;
       n++;
       if (x < x0) x0 = x;
@@ -35,11 +41,13 @@ export function artBox(png) {
   return { x0, y0, w: x1 - x0 + 1, h: y1 - y0 + 1, n };
 }
 
-for (const file of process.argv.slice(2)) {
-  const png = PNG.sync.read(fs.readFileSync(file));
-  const b = artBox(png);
-  const name = (file.split(/[\\/]/).pop() ?? file).padEnd(12);
-  console.log(
-    `${name} art px ${String(b.n).padStart(7)}  box ${b.w}x${b.h}  w/h ${(b.w / b.h).toFixed(3)}  h/viewport ${(b.h / png.height).toFixed(3)}`,
-  );
+if (process.argv[1] && process.argv[1].replace(/\\/g, '/').endsWith('/measure-art-box.mjs')) {
+  for (const file of process.argv.slice(2)) {
+    const png = PNG.sync.read(fs.readFileSync(file));
+    const b = artBox(png);
+    const name = (file.split(/[\\/]/).pop() ?? file).padEnd(12);
+    console.log(
+      `${name} art px ${String(b.n).padStart(7)}  box ${b.w}x${b.h}  w/h ${(b.w / b.h).toFixed(3)}  h/viewport ${(b.h / png.height).toFixed(3)}`,
+    );
+  }
 }

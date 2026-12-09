@@ -1070,9 +1070,11 @@ function updateBoneBlades(state: StageState, cam: THREE.Camera): void {
 
   for (const seg of state.boneSegments) {
     // Dark rim first, then the pale blade inside it: the shipped gizmo is outlined like the art. The
-    // blade is about a third of the bone's length across at the head and tapers to a point.
-    bladeQuad(seg.head, seg.tail, 0.21, 0.07, RIM);
-    bladeQuad(seg.head, seg.tail, 0.15, 0.015, seg.color);
+    // blade is about a third of the bone's length across at the head, tapers to a point, and runs a
+    // little past the bone's tip, which is how the shipped gizmo reads on long bones.
+    const tip = seg.tail.clone().sub(seg.head).multiplyScalar(1.12).add(seg.head);
+    bladeQuad(seg.head, tip, 0.21, 0.07, RIM);
+    bladeQuad(seg.head, tip, 0.15, 0.015, seg.color);
     // Joint disc, a camera-facing square at the head.
     const r = 0.075;
     quad(

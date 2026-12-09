@@ -257,10 +257,13 @@ function buildRelief(
       }
     `,
     transparent: false,
-    // A real 3D surface: depth test and write, like the shipped rig-detail mesh. The authored layer
-    // order still decides the paint order for coincident surfaces (renderOrder), so ties stay stable.
-    depthTest: true,
-    depthWrite: true,
+    // Painter order decides which layer is in front, never the depth buffer. Measured with the
+    // comparison tool: turning the depth test on moves 1948 px inside a 66x87 box, because the
+    // authored depth order disagrees with the authored paint order (features/08: the depth axis
+    // reads inverted on 60% of layer pairs), so the buffer draws the wrong layer in front. The
+    // shipped editor's own frames are flat composites in paint order, so this matches it.
+    depthTest: false,
+    depthWrite: false,
     // Both shells use the same winding and the same grid, and the back shell's displacement is
     // negative, so it renders `FrontSide` too. It is the one that has to survive a card turned away
     // from the camera (a spin mid-animation), so it is double sided.
