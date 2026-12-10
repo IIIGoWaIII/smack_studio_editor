@@ -166,9 +166,11 @@ transform tool, which edits the authored axes.
 
 ## The depth axis
 
-`depthOffset` is converted at 0.01 rig units per unit (`depth.ts`). Measured across five characters,
-the canvas-pixel reading (26/256) would put a stack 6.5 to 33.8 rig units deep, so it is excluded.
-The **sign, by contrast, is inverted**: counted over every installed character, animation and layer
+`depthOffset` used to be converted at 0.01 rig units per unit (`depth.ts`). Measured across five
+characters, the canvas-pixel reading (26/256) would put a stack 6.5 to 33.8 rig units deep, so it was
+excluded. It is not a distance at all: the shipped tooltip says it only changes draw order, and the
+conversion was removed with the model change in `docs/research/IMPLEMENTED.md` #9.
+The **sign**, while it was still a distance, was inverted: counted over every installed character, animation and layer
 pair (`npx tsx tools/depth-sign-order.ts`, 18,618 pairs, ties excluded), the current key
 `z + depthOffset*0.01` contradicts the authored front-to-back layer stack 60.0% of the time, while
 the negated key contradicts it only 40.0%. Per channel, `depthOffset` alone is the clearest signal
@@ -176,19 +178,19 @@ the negated key contradicts it only 40.0%. Per channel, `depthOffset` alone is t
 authored stack says the depth axis points away from the viewer, not towards it. Nothing in 2D notices
 - order there is the layer list - but the tilted views do: layers slide the wrong way, and the head
 (Ari Idle 0 `depthOffset` -96.30) is pushed behind the torso even though it is the frontmost layer.
-The renderer still applies the positive sign pending a decision; flipping it is one line in
-`layerSortDepth`.
-
-The magnitude itself stays open; orderings are scale-free, so anything in roughly 0.002 to 0.02 is
-consistent, and the 2D bake cannot constrain it because depth only reaches the tilted views.
+Superseded by `docs/research/IMPLEMENTED.md` #9: the renderer now applies the negated sign through
+`compareLayerDrawOrder`, and `depthOffset` does not move a layer at all. The shipped in-app tooltip
+says it only changes draw order, which is why the magnitude was never fittable.
 
 What actually separates layers on screen, ranked by measurement:
 
 1. Authored bone z. Granite spans -3.80 to +4.06 rig units with `depthOffset` identically zero, so no
    constant can flatten it. The corpus reaches ±19 in the docs.
-2. `depthOffset * 0.01`. Character spreads 1.6 to 4.3 units; Lotus's hips are -2.13.
-3. Relief. At the old slider maximum this added up to 3 units on the same axis; it is clamped to
+2. Relief. At the old slider maximum this added up to 3 units on the same axis; it is clamped to
    1 unit per side before the multiplier (default 2, so 2 units at the default setting).
+3. Not `depthOffset`: it orders draws, it does not displace cards (tooltip, IMPLEMENTED #9). Under the
+   old model it was the second-largest term, spread 1.6 to 4.3 units, which is exactly why the head
+   came off the neck.
 4. Not the depth axis: Spry (1.59 units) and Tate (2.41) are too shallow for the symptoms they showed,
    which were the composite crop.
 

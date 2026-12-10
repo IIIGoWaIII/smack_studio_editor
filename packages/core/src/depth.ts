@@ -3,9 +3,6 @@
  *
  * Measured evidence (tools/depth-support-frame.ts, docs/features/02-depth-3d-pipeline.md):
  * - Layer canvas is 256 px = 26 rig units, so 1 canvas px = 26/256 rig units.
- * - depthOffset is stored in canvas depth units (range ~ -406..409 across the cast) and
- *   sits in the same pixel space as the layer canvas (tools/pivot-contract-fit.ts gives
- *   26 rig units across 256 px).
  * - Per-pixel depth maps are 256x256 grayscale, RGB=0 outside the silhouette, values 0..255.
  *   maxDepthFront/maxDepthBack remap that range to a per-pixel depth in canvas units:
  *   depth_px = (value / 255) * maxDepth_side (front positive toward camera, back negative).
@@ -13,51 +10,62 @@
  * - Depth/boneWeight maps are authored on the _scaledUp_ framing (support IoU 0.948..0.979
  *   vs 0.000..0.055 against plain albedo). Consumers must remap UVs from scaledUp bbox to
  *   plain bbox before compositing (tools/depth-support-frame.ts, tools/pivot-which-texture.ts).
+ *
+ * `depthOffset` is a draw-order bias, not a position. The shipped in-app tooltip reads
+ * "this setting only changes the ordering in which sprites are drawn, and doesn't change the
+ * actual position of the bone ... regardless of the bone's rotation" (docs/research/IMPLEMENTED.md,
+ * the note.com Part 4 tutorial quoting it). That is why its magnitude could never be fitted
+ * against the data: an ordering key has no physical scale to solve for.
+ *
+ * Consequence for the renderer: a layer moves along the view axis by bone `z` only. `depthOffset`
+ * only decides who draws in front (`compareLayerDrawOrder`).
  */
 
 /** Rig units per canvas pixel (256 px canvas = 26 rig units). */
 export const DEPTH_UNITS_PER_PX = 26 / 256;
 
 /**
- * Rig units per `depthOffset` unit. `depthOffset` is NOT in canvas pixels: the shipped range
- * is about -406..409 across the cast, and at 26/256 per unit that would place a head nearly ten
- * units behind an eight-unit-tall character. Measured across five characters (Ari, Lotus, Tate,
- * Spry, Granite) the canvas-pixel reading puts stacks 6.5 to 33.8 units deep, which is excluded.
+ * A layer's place in depth. Both terms come from the layer's bone transform.
  *
- * 0.01 ("hundredths of a rig unit") keeps every shipped stack inside about 4 units, and the sign
- * is confirmed by ordering: `z + depthOffset*0.01` agrees with the authored paint order far better
- * than the negated sign (Ari 166 vs 416 inversions across 792 layer pairs, Lotus 1149 vs 1954,
- * Tate 541 vs 873, Spry 1231 vs 1707). The magnitude itself is still not pinned down by the data
- * (ordering is scale-free and the 2D bake is flat by construction); anything in roughly
- * 0.002..0.02 is consistent. Closing it needs the shipped exe's
- * ConvertPositionToDepthOffsetForAnimationTriggered implementation or one screenshot of the game's
- * 3D view at a known zoom.
+ * `spatial` is the only one that moves geometry. `bias` is the authored `depthOffset`, kept in its
+ * on-disk units because it is compared, never converted.
  */
-export const DEPTH_OFFSET_UNITS = 0.01;
+export interface LayerDepth {
+  /** Rig units along the view axis. Bone z. */
+  spatial: number;
+  /** Raw `depthOffset`. Smaller draws further forward. */
+  bias: number;
+}
+
+export function layerDepth(boneZ: number, depthOffset: number): LayerDepth {
+  return { spatial: boneZ, bias: depthOffset };
+}
+
+/**
+ * Draw order between two layers: positive means `a` draws later, i.e. closer to the viewer.
+ *
+ * `depthOffset` decides first, bone z breaks ties. That is the literal reading of the tooltip
+ * ("regardless of the bone's rotation"), and it is also the best available fit to the authored
+ * front-to-back layer stack: `tools/depth-sign-order.ts` reports 37.0% stack inversions over 18,823
+ * pairs for this rule, against 39.8% for the old additive key `-(z + depthOffset*0.01)` and 43.1%
+ * for `-z` alone. The additive family approaches this rule's score as the bias weight grows, which is
+ * why the tier is the honest form of the same finding rather than a new constant.
+ *
+ * The direction is the one `depthsign` already picked: a smaller `z` and a smaller `depthOffset` both
+ * draw further forward. Ari's head (`depthOffset` -96.30) is in front of its legs (+32.64) at layer
+ * index 0 while the legs sit at index 10, and `-z` alone beats `z` on the same oracle, 43.1% to
+ * 56.9%.
+ */
+export function compareLayerDrawOrder(a: LayerDepth, b: LayerDepth): number {
+  const bias = a.bias - b.bias;
+  if (Math.abs(bias) > 1e-6) return -bias;
+  return b.spatial - a.spatial;
+}
 
 export type DepthSide = 0 | 1 | 'front' | 'back';
 
 function isFront(side: DepthSide): boolean {
   return side === 0 || side === 'front';
-}
-
-/**
- * Convert a bone depthOffset to rig units.
- * depthOffset is independent from bone z (r ~ 0.0215, tools/depth-channel-fit.ts).
- */
-export function depthBias(depthOffset: number): number {
-  return depthOffset * DEPTH_OFFSET_UNITS;
-}
-
-/**
- * Sort key for a rendered layer. All inputs/outputs in rig units except depthOffset and
- * canvasOffsetZ, which are on-disk depth units converted by DEPTH_OFFSET_UNITS.
- *
- * Composition order (docs/features/14-canvas-settings): canvas, then bone z, then
- * depthOffset, then per-pixel depth.
- */
-export function layerSortDepth(boneZ: number, depthOffset: number, canvasOffsetZ: number): number {
-  return boneZ + (depthOffset + canvasOffsetZ) * DEPTH_OFFSET_UNITS;
 }
 
 /**

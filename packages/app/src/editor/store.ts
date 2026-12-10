@@ -1,10 +1,13 @@
 import { create } from 'zustand';
 import {
+  bindForBone,
   buildAnimationDoc,
   deleteKeys,
   duplicateKeys,
   mergeToSnapshots,
   moveKeys,
+  renderPoseToDelta,
+  sampleRig,
   setChannelValue,
   setEasing,
   type Animation,
@@ -263,24 +266,31 @@ export const useEditor = create<EditorState>((set, get) => ({
     return keys.find((k) => k.frame === ref.frame)?.value ?? null;
   },
 
-  insertKey(boneIndex, frame) {    const { doc, project } = get();
+  insertKey(boneIndex, frame) {
+    const { doc, project } = get();
     const track = get().rigTrack();
     if (!doc || !project || !track) return;
-    // Capture the currently evaluated pose so the new key does not move the character.
+    // Capture the currently evaluated pose so the new key does not move the character. The document
+    // stores deltas from the bind pose, so sample the merged animation and convert at the boundary.
     const merged = get().merged();
-    const value = merged?.animationRigKeyframesDict_values.find(
-      (_, i) => merged.animationRigKeyframesDict_keys[i] === frame,
-    );
-    let pose = value?.contentList[0]?.boneTransformList.find((b) => b.boneIndex === boneIndex);
-    if (!pose) {
-      const rig = project.animationRigs[0];
-      const bind = rig?.bindTransformList.find((b) => b.boneIndex === boneIndex);
-      pose = bind;
-    }
-    if (!pose) return;
+    const sample = merged ? sampleRig(merged, frame) : null;
+    const posed = sample?.bones.find((b) => b.boneIndex === boneIndex);
+    const bind = bindForBone(project.animationRigs[0], boneIndex);
+    const delta = posed
+      ? renderPoseToDelta(bind, {
+          x: posed.offset.x,
+          y: posed.offset.y,
+          z: posed.offset.z,
+          quat: posed.quat,
+          scaleX: posed.scale.x,
+          scaleY: posed.scale.y,
+          scaleZ: posed.scale.z,
+          depthOffset: posed.depthOffset,
+        })
+      : { x: 0, y: 0, z: 0, quat: { x: 0, y: 0, z: 0, w: 1 }, scaleX: 1, scaleY: 1, scaleZ: 1, depthOffset: 0 };
     const before = snapshot(doc);
     for (const channel of RIG_CHANNELS) {
-      const v = channel === 'rotationQuat' ? pose.rotationQuat : (pose[channel] as number);
+      const v = channel === 'rotationQuat' ? delta.quat : delta[channel];
       setChannelValue(doc, { timelineId: track.timelineId, boneIndex, frame }, channel, v);
     }
     set({

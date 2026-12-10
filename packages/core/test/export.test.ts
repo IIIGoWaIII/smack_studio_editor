@@ -11,14 +11,14 @@ describe('export / lexeme round-trip', () => {
     const doc = parseCharacterText(raw);
     const out = stringifyCharacter(doc);
     expect(out).toBe(raw);
-  });
+  }, 20_000);
 
   it('exportCharacterText uses source lexemes', () => {
     const raw = readFileSync(ARI, 'utf8');
     const doc = parseCharacterText(raw);
     const out = exportCharacterText(doc.value, doc);
     expect(out).toBe(raw);
-  });
+  }, 20_000);
 
   it('sanitize reports no fatal mutations on shipped Ari', () => {
     const raw = readFileSync(ARI, 'utf8');

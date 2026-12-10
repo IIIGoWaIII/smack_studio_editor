@@ -1,10 +1,15 @@
-// Is the depth axis inverted?
+// Is the depth axis inverted, and how much does `depthOffset` weigh against bone `z`?
 //
 // The authored layer list (`animationRigLayers`) is front-to-back: index 0 paints on top, which is
-// what both the shipped Sprite Layers pane and our 2D composite do. A layer's depth key should
+// what both the shipped Sprite Layers pane and our 2D composite do. A layer's draw-order key should
 // therefore *decrease* as the authored index grows. This counts the pairs that violate that under
-// each candidate sign convention, over every installed character, so a sign error in one channel of
-// the key is visible on its own.
+// each candidate rule, over every installed character.
+//
+// Two families are scored:
+//  - additive  `z + depthOffset * k`: the rule our depth model used before the split.
+//  - tiered    `depthOffset` decides, `z` breaks ties: the in-app tooltip says depthOffset "only
+//              changes the ordering in which sprites are drawn ... regardless of the bone's
+//              rotation", which is a priority, not a displacement.
 //
 // Ties are excluded rather than scored as agreement: bone `z` is exactly 0 on ~half of all
 // transforms, so counting ties would flatter whichever convention the data does not constrain.
@@ -21,14 +26,35 @@ import {
 
 const root = process.argv[2] ?? 'D:/Games/SteamLibrary/steamapps/common/Smack Studio/SmackStudio/Data/Characters';
 
-/** Candidate depth keys. `layerSortDepth` is z + depthOffset * 0.01 (depth.ts). */
-const keys: Record<string, (z: number, d: number) => number> = {
-  'z + d*.01 (current)': (z, d) => z + d * 0.01,
-  '-z - d*.01 (flipped)': (z, d) => -z - d * 0.01,
-  'z only': (z) => z,
-  '-z only': (z) => -z,
-  'd only': (_z, d) => d,
-  '-d only': (_z, d) => -d,
+interface Layer {
+  z: number;
+  d: number;
+}
+
+/** Positive means `a` should draw in front of `b`. */
+type Cmp = (a: Layer, b: Layer) => number;
+
+const EPS = 1e-6;
+
+/** `-(z + d*k)`: larger k lets the bias outweigh bone z. k = 0 is z only. */
+function additive(k: number): Cmp {
+  return (a, b) => -((b.z + b.d * k) - (a.z + a.d * k));
+}
+
+/** Bias first, z as the tie-break: what "changes the ordering" reads like when taken literally. */
+const tiered: Cmp = (a, b) => {
+  const bias = a.d - b.d;
+  return Math.abs(bias) > EPS ? -bias : b.z - a.z;
+};
+
+const keys: Record<string, Cmp> = {
+  'z + d*.01 (old)': additive(0.01),
+  '-z - d*.01 (shipped)': (a, b) => -(a.z + a.d * 0.01 - (b.z + b.d * 0.01)),
+  'z only': (a, b) => a.z - b.z,
+  '-z only': (a, b) => -(a.z - b.z),
+  'd only': (a, b) => a.d - b.d,
+  '-d only': (a, b) => -(a.d - b.d),
+  'tier: -d then -z': tiered,
 };
 
 interface Totals {
@@ -50,6 +76,15 @@ const names = fs
   .map((d) => d.name)
   .sort();
 
+/** Every layer pair, per animation, in one place so both tables score identical data. */
+interface Pair {
+  char: string;
+  a: Layer;
+  b: Layer;
+}
+const pairs: Pair[] = [];
+const perCharLayers = new Map<string, Layer[]>();
+
 for (const name of names) {
   const dir = path.join(root, name);
   if (!fs.existsSync(path.join(dir, 'character.txt'))) continue;
@@ -70,7 +105,6 @@ for (const name of names) {
     continue;
   }
 
-  const local = new Map<string, Totals>();
   // A handful of animations, one mid frame each: enough frames to average out per-pose noise.
   for (const anim of project.animations.slice(0, 8)) {
     const frames = [...new Set(anim.animationRigKeyframesDict_keys)].sort((a, b) => a - b);
@@ -79,30 +113,37 @@ for (const name of names) {
     const draw = buildFrameDraw(project, index, anim, frame, { canvasSize: 26, side: 0, kind: 'albedo' });
     if (!draw) continue;
     const boneByIndex = new Map(draw.bones.map((b) => [b.boneIndex, b]));
-    const order = rig.animationRigLayers
-      .map((layer) => {
-        const bi = layer.configurationList[0]?.boneIndices[0];
-        const bone = bi === undefined ? undefined : boneByIndex.get(bi);
-        return bone ? { z: bone.world.z, d: bone.depthOffset } : null;
-      })
-      .filter((v): v is { z: number; d: number } => !!v);
-
-    for (const [label, fn] of Object.entries(keys)) {
-      let pairs = 0;
-      let inv = 0;
-      for (let i = 0; i < order.length; i++) {
-        for (let j = i + 1; j < order.length; j++) {
-          const ka = fn(order[i]!.z, order[i]!.d);
-          const kb = fn(order[j]!.z, order[j]!.d);
-          if (Math.abs(ka - kb) < 1e-6) continue;
-          // order[i] is in front of order[j] in the authored stack: its depth key must be larger.
-          pairs++;
-          if (ka < kb) inv++;
-        }
-      }
-      add(local, label, pairs, inv);
-      add(totals, label, pairs, inv);
+    const layers: Layer[] = [];
+    for (const layer of rig.animationRigLayers) {
+      const bi = layer.configurationList[0]?.boneIndices[0];
+      const bone = bi === undefined ? undefined : boneByIndex.get(bi);
+      if (bone) layers.push({ z: bone.world.z, d: bone.depthOffset });
     }
+    perCharLayers.set(name, [...(perCharLayers.get(name) ?? []), ...layers]);
+    for (let i = 0; i < layers.length; i++) {
+      for (let j = i + 1; j < layers.length; j++) pairs.push({ char: name, a: layers[i]!, b: layers[j]! });
+    }
+  }
+}
+
+function score(cmp: Cmp, filter: (p: Pair) => boolean = () => true): Totals {
+  const t: Totals = { pairs: 0, inversions: 0 };
+  for (const p of pairs) {
+    if (!filter(p)) continue;
+    const c = cmp(p.a, p.b);
+    if (Math.abs(c) < EPS) continue;
+    t.pairs++;
+    if (c < 0) t.inversions++;
+  }
+  return t;
+}
+
+for (const name of perCharLayers.keys()) {
+  const local = new Map<string, Totals>();
+  for (const [label, cmp] of Object.entries(keys)) {
+    const t = score(cmp, (p) => p.char === name);
+    local.set(label, t);
+    add(totals, label, t.pairs, t.inversions);
   }
   perChar.set(name, local);
 }
@@ -120,3 +161,14 @@ for (const label of Object.keys(keys)) {
   const t = totals.get(label)!;
   console.log(`${label.padEnd(22)} overall ${pct(t)} of ${t.pairs} pairs`);
 }
+
+// How the additive rule behaves as the bias is allowed to outweigh bone z, under the sign the data
+// picks (negated: a smaller key draws further forward). The family's limit as k grows is the tier,
+// so a minimum at k=10 means "depthOffset decides, z breaks ties" is the best reading available.
+const scales = [0, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 10];
+console.log('\nBias weight sweep, negated additive key `-(z + d*k)` (lower is better):');
+for (const k of scales) {
+  const t = score((a, b) => -additive(k)(a, b));
+  console.log(`  k=${String(k).padEnd(5)} ${pct(t).padStart(6)} of ${t.pairs} pairs`);
+}
+console.log(`  tier    ${pct(totals.get('tier: -d then -z')).padStart(6)} of ${totals.get('tier: -d then -z')!.pairs} pairs  (k -> infinity)`);

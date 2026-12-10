@@ -27,6 +27,7 @@ import {
   type Quat,
 } from '../packages/core/src/rig';
 import { buildFrameDraw } from '../packages/core/src/scene';
+import { compareLayerDrawOrder } from '../packages/core/src/depth';
 
 const ROOT = 'D:/Games/SteamLibrary/steamapps/common/Smack Studio/SmackStudio/Data/Characters';
 const mode = process.argv[2] ?? 'nearest';
@@ -774,8 +775,8 @@ async function baked(charName: string, animName: string, frame: number): Promise
   const orderMode = process.env.ORDER ?? 'reversed';
   const ordered = [...draw.sprites];
   if (orderMode === 'authored') ordered.sort((a, b) => a.order - b.order);
-  else if (orderMode === 'depth') ordered.sort((a, b) => b.depth - a.depth || b.order - a.order);
-  else if (orderMode === 'depthneg') ordered.sort((a, b) => a.depth - b.depth || b.order - a.order);
+  else if (orderMode === 'depth') ordered.sort((a, b) => compareLayerDrawOrder(a, b) || b.order - a.order);
+  else if (orderMode === 'depthneg') ordered.sort((a, b) => compareLayerDrawOrder(b, a) || b.order - a.order);
   const owner = new Int16Array(W * H).fill(-1);
   for (let oi = 0; oi < ordered.length; oi++) {
     const s = ordered[oi]!;

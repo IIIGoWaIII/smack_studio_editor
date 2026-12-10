@@ -129,7 +129,7 @@ for (const sprite of draw.sprites) {
   const planar = (inPlaneDegrees(sprite.quat) * Math.PI) / 180;
   const q = { x: 0, y: 0, z: Math.sin(planar / 2), w: Math.cos(planar / 2) };
   const pivotWorld = rotate(q, { x: pivotLocalX, y: pivotLocalY, z: 0 });
-  const origin = { x: sprite.centerX + pivotWorld.x, y: sprite.centerY + pivotWorld.y, z: sprite.depth + pivotWorld.z };
+  const origin = { x: sprite.centerX + pivotWorld.x, y: sprite.centerY + pivotWorld.y, z: sprite.spatialDepth + pivotWorld.z };
   const halfW = sprite.width / 2;
   const halfH = sprite.height / 2;
   const cornersLocal = [

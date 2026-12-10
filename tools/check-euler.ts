@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { decomposeUE, toRenderQuat } from '../packages/core/src/rig';
+import { decomposeEuler } from '../packages/core/src/rig';
 
 const dir = 'Ari-character_ref';
 const doc = JSON.parse(readFileSync(`${dir}/character.txt`, 'utf8'));
@@ -17,12 +17,12 @@ for (const f of [0, 39, 41]) {
     console.log(f, 'no key');
     continue;
   }
-  const d = decomposeUE(toRenderQuat(t.rotationQuat));
+  const d = decomposeEuler(t.rotationQuat);
   console.log(
-    `frame ${f} hip quat ${JSON.stringify(t.rotationQuat)} -> rotation(tilt,roll,spin)=`,
-    d.tilt.toFixed(2),
-    d.roll.toFixed(2),
-    d.spin.toFixed(2),
+    `frame ${f} hip quat ${JSON.stringify(t.rotationQuat)} -> euler(x,y,z)=`,
+    d.x.toFixed(2),
+    d.y.toFixed(2),
+    d.z.toFixed(2),
     ' stored rot/tilt/spin',
     t.rotation?.toFixed(2),
     t.tilt?.toFixed(2),

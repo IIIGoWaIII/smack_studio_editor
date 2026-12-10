@@ -95,6 +95,49 @@ enable flag no longer flips at t=0.5 half-way between two keys.
 `packages/core/src/document.ts` - default is 1, not 0. A 0.40 file that omitted the field
 would otherwise have loaded scale 0 and vanished the moment canvas transforms are used.
 
+### 9. `depthOffset` orders draws instead of moving layers, and one depth scale per animation
+
+`packages/core/src/depth.ts` (`layerDepth`, `compareLayerDrawOrder`), `packages/core/src/scene.ts`
+(`spatialDepth` / `depthBias`, `animationDepthSpread`), `packages/app/src/viewport/sprites.ts`.
+
+The in-app tooltip, quoted verbatim in `docs/features/02-depth-3d-pipeline.md`, says `depthOffset`
+"only changes the ordering in which sprites are drawn, and doesn't change the actual position of the
+bone". The model was treating it as a rig-unit displacement mixed into bone z, so a layer's own bias
+moved its card. Now:
+
+- `spatialDepth` is bone z and is the only term that moves a card.
+- `depthBias` is raw `depthOffset` and only feeds `compareLayerDrawOrder` (bias first, bone z as the
+  tie-break).
+
+Measured at Ari's 55-degree orbit limit (`DUMP=1 node tools/check-3d.mjs ... Ari 55 -10 27`), with the
+bias temporarily restored in the card position for the A/B: the head layer (Layer4, bias -96.30) sat
+36.0 art px away from the torso layer's 2D-to-3D movement (dy -7.054 against +28.991), and 0.84 art px
+under the new model. That is the documented "head slides off the neck" artifact, and it is gone.
+
+Deep breath about why the magnitude never fitted: an ordering key has no physical scale. The old
+`DEPTH_OFFSET_UNITS = 0.01` was chosen because any value in 0.002..0.02 ordered the layers the same
+way. With the bias out of the position, that constant can go.
+
+`tools/depth-sign-order.ts` was rewritten to score rules as comparators and to sweep the additive
+bias weight. Under the negated sign the tier (bias decides, z breaks ties) is the best rule at
+**37.0%** stack inversions over 18,823 pairs, against **39.8%** for the old `-(z + d*0.01)` and
+**43.1%** for `-z` alone. The additive family approaches the tier monotonically as the weight grows
+(k=0.05 37.5%, k=1 37.0%), which is why the tier is the honest form of the same finding.
+
+The per-frame depth normalisation is gone. `tools/depth-spread-probe.ts` shows Ari `Down strong`
+authored at 0.98..4.63 rig units across its frames, so the old per-frame normaliser rescaled the same
+body by up to 4.7x mid-animation. The reference is now the animation's widest frame, so the scale is
+constant while scrubbing:
+
+```
+node tools/check-depth-scale.mjs
+  Ari / Down strong: 31 frames, depthAutoScale 0.18239..0.18239
+  drift 0.00e+0 ... VERDICT constant ok
+```
+
+The 2D composite is untouched, as it must be: `npx tsx tools/subq-probe.ts baked Ari Idle 0` still
+reports IoU 86.7% and `Ari Walk 3` 80.4%, exactly the pre-change numbers.
+
 ## Rejected, with the measurement that rejected it
 
 ### `contentList[0]`
@@ -454,11 +497,63 @@ It also independently confirmed two things this document already states: `conten
 entry (Granite 0.8874 vs 0.6015 for the last), and the "canvas transforms / layerRotationMode are
 missing" claims in the brief were stale for this checkout.
 
+## Editor bone model: rest deltas and Blender G/R/S
+
+The editor now stores pose channels as **deltas from `bindTransformList`**, in a bone rest frame whose
+`+Y` runs head to tail (`BONE_BASIS = Rz(-90)`). `buildAnimationDoc` converts the file's absolute
+parent-local snapshots to deltas and `mergeToSnapshots` inverts the conversion, emitting UE-space
+quaternions through `toUEQuat`. At rest the document reads `(0,0,0)`, identity and `(1,1)`;
+`Alt+G/R/S` reset exactly those channels. The Inspector reads the delta with `decomposeEuler`, which
+fixes defect #1 at the root instead of patching the one call site.
+
+Implemented in `packages/app/src/App.tsx`:
+
+- `G` is a camera ray-plane drag at the bone origin, so it is zoom-invariant and cursor-locked.
+  `G Z` writes true bone `z`, never `depthOffset`; the view-aligned fallback is horizontal drag at
+  the current zoom. Global/local axes come from the header, `Shift+X/Y/Z` excludes an axis.
+- `R` accumulates the unwrapped screen angle around the projected bone origin. Axisless `R` rotates
+  about the camera forward; `X/Y/Z` uses the rig or bone-rest axis; a second press of the same axis
+  flips global/local; `R R` is trackball. The sign is camera-facing.
+- `S` is the radial distance ratio from the projected origin, with a 0.05 floor. `S Z` is a visible
+  no-op and the Inspector hides `scaleZ`; imported values still round-trip.
+- `Shift` is 0.1x precision on the incremental delta, `Ctrl` snaps (`G` 0.5/0.1 units, `R` 5/1
+  degrees, `S` 0.1/0.05). Numeric entry accepts digits, `.`, `-`, `Backspace`.
+- `Alt+PageUp/PageDown` nudges `depthOffset`; one gesture is one undo entry.
+- The stage locks camera orbit, pan and wheel while a gesture is active, and draws an axis line,
+  a pivot dot and a rubber band.
+
+Fixed while validating the export on the shipped cast:
+
+1. `pruneQuatKeys` dropped any key that repeated its predecessor. An interior repeat is a hold
+   boundary; dropping it starts the next tween early (Ari Idle@75 was 49 degrees off). It now drops
+   a key only when it is the slerp of its neighbours and both adjoining segments are linear.
+2. `pruneScalarKeys` tested the wrong segments' easings (`a`/`b` instead of `b`/`c`), so keys inside
+   a hold were pruned. Fixed the same way.
+3. `mergeToSnapshots` dropped interior duplicate snapshots for the same reason (Ari Idle@75 moved
+   0.30 units). Only a trailing duplicate is dropped now, and only when bones, layer data and canvas
+   state all match.
+4. Empty `contentList` keyframes are hold boundaries. `buildAnimationDoc` now writes hold keys for
+   them; `sampleRig` no longer returns `null` (a blank character) at such a frame.
+5. `sampleRig` mixed entries from every timeline. It now filters to the **primary AnimationRig**
+   timeline even when `_keys` and `_timelineIds` lengths differ, matching the document track.
+
+Validation: a script over all 16 installed characters (960 animations) sampled every frame before and
+after the document round-trip - **1,062,121 bone comparisons, 0 failures**; worst position error
+2.8e-5 rig units, worst quaternion error 0.00015 degrees. `tools/probe-transform.mjs` drives the real
+DOM and confirms G/G Z/numeric G/R/S/local Y/trackball/plane lock/reset, true-Z writes, `S Z` no-op,
+the Inspector's `10.27°` readout, and that the 2.5D camera yaw does not move during a grab.
+
+Deferred, with reasons: **Auto-IK** (needs a runtime oracle and a solver, and writes only ancestor
+rotations so it can be added without changing this model), **multi-bone selection and pivot-point
+modes** (a selection/model change, not required for correct single-bone transforms), **octahedral
+bone meshes** (the current blade is fitted to the shipped captures; changing it would regress the
+calibrated look), and **pose copy/paste flipped** (new UX, no effect on the transform math).
+
 ## Verification
 
 ```
 npm run typecheck    clean
-npm test             6 files, 26 tests passed (was 15; 11 added in test/selection.test.ts)
-npm run build        built in 1.78s
+npm test             8 files, 40 tests passed
+npm run build        built in 4.29s
 npm run test:load    16 characters, 0 failed
 ```

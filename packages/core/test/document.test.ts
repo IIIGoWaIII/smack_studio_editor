@@ -86,8 +86,8 @@ describe('document model', () => {
     expect(merged.animationRigKeyframesDict_keys).not.toContain(5);
     const idx8 = merged.animationRigKeyframesDict_keys.indexOf(8);
     const v8 = merged.animationRigKeyframesDict_values[idx8]!.contentList[0]!.boneTransformList.find((b) => b.boneIndex === 1)!;
-    expect(v8.x).toBe(3);
-    expect(v8.y).toBe(4);
+    expect(v8.x).toBeCloseTo(3, 6);
+    expect(v8.y).toBeCloseTo(4, 6);
     // alignment
     expect(merged.animationRigKeyframesDict_keys.length).toBe(merged.animationRigKeyframesDict_timelineIds.length);
     expect(merged.animationRigKeyframesDict_keys.length).toBe(merged.animationRigKeyframesDict_values.length);

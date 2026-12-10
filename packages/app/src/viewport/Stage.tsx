@@ -1,8 +1,9 @@
 ﻿import type { ReactElement } from 'react';
 import { useEffect, useRef } from 'react';
+import type { MutableRefObject } from 'react';
 import type { Texture } from 'three';
 import type { FrameDraw, TextureIndex } from '@smack/core';
-import { createStage, disposeStage, resizeStage, setStageMode, clampOrbitDistance, applyGridHue, MAX_TILT, MAX_YAW_25D, MAX_YAW_3D, MAX_CANVAS_SCALE, MIN_CANVAS_SCALE, type StageMode } from './stageCore';
+import { createStage, createStageApi, disposeStage, resizeStage, setStageMode, clampOrbitDistance, applyGridHue, MAX_TILT, MAX_YAW_25D, MAX_YAW_3D, MAX_CANVAS_SCALE, MIN_CANVAS_SCALE, type StageApi, type StageMode } from './stageCore';
 import { applyRelief, rebuildSprites } from './sprites';
 import { rebuildBones, pickBone } from './bones';
 
@@ -19,11 +20,18 @@ export interface StageProps {
   relief?: number;
   /** Display multiplier on the depth axis for the tilted views (1 = authored depthOffset/bone z). */
   depth?: number;
+  /** Animation-wide bone-z spread in rig units, the constant the tilted views scale the stack to.
+   *  Omitted falls back to this frame's spread. */
+  depthSpread?: number;
   /** Hue rotation for the room grid, in degrees (0 = the fitted teal). The shipped editor exposes the
    *  same shift as a setting, which is why its captures come in pink, purple and yellow variants. */
   gridHue?: number;
   selectedBone?: number | null;
   onSelectBone?: (boneIndex: number | null) => void;
+  /** Imperative projection/raycast surface for the transform controller. */
+  apiRef?: MutableRefObject<StageApi | null>;
+  /** A modal G/R/S gesture owns the pointer, so the camera must not orbit or pan under it. */
+  lockCamera?: boolean;
   /** Right pointer-down inside the viewport, before any camera gesture. Return true to consume
    *  it, so a modal edit (G/R/S) cancels instead of the camera orbiting or panning. */
   onCancelEdit?: () => boolean;
@@ -45,6 +53,8 @@ export function Stage(props: StageProps): ReactElement {
     // Debug handle: lets tools/capture-app.mjs inspect a live stage without a DevTools session.
     (window as unknown as { __stage?: unknown }).__stage = state;
     stateRef.current = state;
+    const api = createStageApi(state);
+    if (propsRef.current.apiRef) propsRef.current.apiRef.current = api;
 
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
@@ -64,6 +74,8 @@ export function Stage(props: StageProps): ReactElement {
         return;
       }
       state.pointerDown = { x: e.clientX, y: e.clientY };
+      // A G/R/S gesture owns the pointer: let the pointerup commit/pick, but never orbit or pan.
+      if (propsRef.current.lockCamera) return;
       // 2D is a fixed front view: there is nothing to drag, so its only pointer gesture is the
       // click that picks a bone. 2.5D and 3D orbit with the left button and pan with the right
       // or middle one.
@@ -146,6 +158,9 @@ export function Stage(props: StageProps): ReactElement {
 
     const onWheel = (e: WheelEvent): void => {
       e.preventDefault();
+      // Freeze the projection for the duration of a modal transform; a zoom would move the pivot
+      // and the plane under the cursor mid-drag.
+      if (propsRef.current.lockCamera) return;
       if (state.mode === '3d') {
         const factor = Math.exp(e.deltaY * 0.0015);
         // Never back out through a wall: the limit depends on the yaw.
@@ -189,6 +204,7 @@ export function Stage(props: StageProps): ReactElement {
       host.removeEventListener('pointerleave', onPointerLeave);
       host.removeEventListener('wheel', onWheel);
       disposeStage(state);
+      if (propsRef.current.apiRef?.current === api) propsRef.current.apiRef.current = null;
       if (stateRef.current === state) stateRef.current = null;
     };
   }, []);
@@ -223,10 +239,11 @@ export function Stage(props: StageProps): ReactElement {
       displace: props.mode !== '2d',
       index: props.index,
       relief: props.relief ?? 1,
+      depthSpread: props.depthSpread,
     });
     rebuildBones(state, props.draw, props.showBones ?? true, props.selectedBone ?? null);
     state.render();
-  }, [props.draw, props.atlases, props.showDepthDebug, props.showBones, props.selectedBone, props.mode, props.index, props.relief, props.depth]);
+  }, [props.draw, props.atlases, props.showDepthDebug, props.showBones, props.selectedBone, props.mode, props.index, props.relief, props.depth, props.depthSpread]);
 
   useEffect(() => {
     const state = stateRef.current;

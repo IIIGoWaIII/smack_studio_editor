@@ -1,0 +1,779 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Handoff: 1:1 Blender Bone Behaviour, Pose Deltas &amp; G/R/S Spec</title>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --surface: #f8fafc;
+      --surface-2: #f1f5f9;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+      --code-bg: #0f172a;
+      --code-fg: #e2e8f0;
+      --ok: #15803d;
+      --ok-bg: #dcfce7;
+      --warn: #b45309;
+      --warn-bg: #fef3c7;
+      --high: #b91c1c;
+      --high-bg: #fee2e2;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    html { scroll-behavior: smooth; }
+
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      color: var(--text);
+      background: var(--bg);
+      line-height: 1.62;
+      font-size: 15px;
+    }
+
+    .page {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 40px 24px 80px;
+    }
+
+    header.doc-header {
+      border-bottom: 2px solid var(--border);
+      padding-bottom: 20px;
+      margin-bottom: 28px;
+    }
+
+    h1 {
+      font-size: 1.95rem;
+      line-height: 1.2;
+      margin: 0 0 14px;
+      letter-spacing: -0.02em;
+    }
+
+    h2 {
+      font-size: 1.35rem;
+      margin: 42px 0 14px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--border);
+      letter-spacing: -0.01em;
+    }
+
+    h3 {
+      font-size: 1.06rem;
+      margin: 24px 0 10px;
+      color: var(--text);
+    }
+
+    p { margin: 0 0 12px; }
+
+    ul, ol {
+      margin: 0 0 14px;
+      padding-left: 22px;
+    }
+
+    li { margin-bottom: 6px; }
+
+    a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+    a:hover { text-decoration: underline; }
+
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 8px 18px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+      font-size: 0.9rem;
+      margin-bottom: 16px;
+    }
+
+    .meta-item strong {
+      display: inline-block;
+      min-width: 78px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    .toc {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px 20px;
+      margin: 22px 0 30px;
+    }
+
+    .toc h2 {
+      margin: 0 0 10px;
+      padding: 0;
+      border: 0;
+      font-size: 1rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+
+    .toc ol {
+      columns: 2;
+      column-gap: 32px;
+      margin: 0;
+      padding-left: 20px;
+    }
+
+    @media (max-width: 680px) {
+      .toc ol { columns: 1; }
+    }
+
+    code {
+      font-family: var(--mono);
+      font-size: 0.87em;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+
+    pre {
+      background: var(--code-bg);
+      color: var(--code-fg);
+      font-family: var(--mono);
+      font-size: 0.85rem;
+      line-height: 1.5;
+      padding: 14px 16px;
+      border-radius: 8px;
+      overflow-x: auto;
+      margin: 12px 0 18px;
+    }
+
+    pre code {
+      background: none;
+      border: 0;
+      padding: 0;
+      color: inherit;
+      font-size: inherit;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 14px 0 20px;
+      font-size: 0.92rem;
+    }
+
+    th, td {
+      border: 1px solid var(--border);
+      padding: 9px 11px;
+      text-align: left;
+      vertical-align: top;
+    }
+
+    th {
+      background: var(--surface);
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .callout {
+      border-left: 4px solid var(--accent);
+      background: var(--accent-soft);
+      padding: 12px 16px;
+      border-radius: 0 8px 8px 0;
+      margin: 16px 0;
+    }
+
+    .callout.warn {
+      border-left-color: var(--warn);
+      background: var(--warn-bg);
+    }
+
+    .callout strong:first-child {
+      display: block;
+      margin-bottom: 4px;
+    }
+
+    .badge {
+      display: inline-block;
+      font-size: 0.75rem;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+    }
+
+    .badge-high { background: var(--high-bg); color: var(--high); }
+    .badge-med  { background: var(--warn-bg); color: var(--warn); }
+    .badge-ok   { background: var(--ok-bg);   color: var(--ok);   }
+
+    .diagram-wrap {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px;
+      margin: 16px 0 20px;
+      text-align: center;
+    }
+
+    .diagram-caption {
+      font-size: 0.86rem;
+      color: var(--muted);
+      margin-top: 8px;
+      text-align: left;
+    }
+
+    footer {
+      margin-top: 48px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+  </style>
+</head>
+<body>
+<div class="page">
+
+  <header class="doc-header">
+    <h1>Handoff: 1:1 Blender Bone Behaviour, Pose Deltas &amp; G/R/S Spec</h1>
+    <div class="meta-grid">
+      <div class="meta-item"><strong>Repo</strong> <code>smack_studio_editor</code></div>
+      <div class="meta-item"><strong>Audience</strong> implementing agent</div>
+      <div class="meta-item"><strong>Date</strong> 2026-12-10</div>
+      <div class="meta-item"><strong>Supersedes</strong> <code>7b8e69c</code> transform &amp; bone spec</div>
+      <div class="meta-item"><strong>Scope</strong> <code>packages/core</code>, <code>packages/app</code></div>
+      <div class="meta-item"><strong>Status</strong> implementation spec (resolves defects #1–#7)</div>
+    </div>
+    <p>
+      This document specifies the changes required to make bones and <code>G / R / S</code> transforms in
+      <code>smack_studio_editor</code> behave <strong>1:1 with Blender Pose Mode</strong> while preserving
+      every Smack Studio runtime and <code>character.txt</code> export invariant. Read alongside the existing
+      evidence base in <code>docs/features/03-rig-authoring.md</code>, <code>docs/08-viewport-look.md</code>,
+      and <code>docs/research/IMPLEMENTED.md</code>.
+    </p>
+  </header>
+
+  <nav class="toc">
+    <h2>Contents</h2>
+    <ol>
+      <li><a href="#goals">Design goal and boundary rule</a></li>
+      <li><a href="#summary">Executive summary for the implementer</a></li>
+      <li><a href="#coords">Render-space normalization (fixes Defect #1)</a></li>
+      <li><a href="#pose-delta">Rest pose vs. pose delta &amp; bone axes</a></li>
+      <li><a href="#grab">G: Grab via ray-plane projection</a></li>
+      <li><a href="#rotate">R: Rotate via screen pivot &amp; R-R trackball</a></li>
+      <li><a href="#scale">S: Scale via radial pivot ratio</a></li>
+      <li><a href="#modifiers">Space toggling, planar locks, snap &amp; numeric input</a></li>
+      <li><a href="#ergonomics">Blender ergonomics: Auto-IK, gizmos, pivots, mirror</a></li>
+      <li><a href="#export-bake">Baking back to Smack Studio snapshots</a></li>
+      <li><a href="#touchpoints">File &amp; symbol implementation map</a></li>
+      <li><a href="#defects">Defect resolution matrix (#1–#7)</a></li>
+      <li><a href="#invariants">Preserved &amp; updated invariants</a></li>
+      <li><a href="#verify">Verification recipe</a></li>
+    </ol>
+  </nav>
+
+  <!-- 1 -->
+  <h2 id="goals">1. Design goal and boundary rule</h2>
+  <p>
+    Smack Studio's shipped <code>character.txt</code> format is pure parent-local FK snapshots with
+    UE-ordered quaternions, non-propagating scale, and no runtime IK. That is an <strong>export target</strong>,
+    not an editing UX constraint.
+  </p>
+  <div class="callout">
+    <strong>Core architectural rule</strong>
+    Keep all editing state (rest vs. pose delta, render-space quaternions, bone-local +Y length axes,
+    Auto-IK during grab) inside the editor and document layers. Convert strictly at the
+    <strong>import / export boundary</strong> so <code>mergeToSnapshots</code> emits byte-compatible FK snapshots.
+  </div>
+
+  <!-- 2 -->
+  <h2 id="summary">2. Executive summary for the implementer</h2>
+  <ul>
+    <li><strong>Normalize quaternions on load/save:</strong> Store <code>rotationQuat</code> in <strong>Render Space</strong> inside the document. Run <code>toRenderQuat</code> on import and <code>toUEQuat</code> on export. Eliminates Defect #1 permanently.</li>
+    <li><strong>Pose = delta from <code>bindTransformList</code>:</strong> At rest, every bone reads <code>(0,0,0)</code> position, identity rotation, and <code>(1,1,1)</code> scale. Translation delta is evaluated in the bone's own rest frame so <code>G X/Y</code> behaves like Blender Pose Mode; <code>Alt+G</code>, <code>Alt+R</code>, <code>Alt+S</code> reset deltas cleanly.</li>
+    <li><strong>Remap bone-local axis to <code>+Y</code> along the bone:</strong> Apply a fixed <code>-90°</code> Z basis in the editor/gizmo bone frame so <code>R Y Y</code> twists along the limb and <code>S Y Y</code> stretches along the limb, matching Blender muscle memory.</li>
+    <li><strong>Replace fixed pixel rates with camera-projected math:</strong>
+      <ul>
+        <li><code>G</code>: ray-plane intersection through <code>boneStartWorld</code> (zoom-independent, cursor-locked). <code>G Z</code> edits true bone <code>z</code>, never <code>depthOffset</code>.</li>
+        <li><code>R</code>: screen-pivot <code>atan2</code> around projected origin. Axisless <code>R</code> rotates around <code>cameraForward</code>; <code>R X/Y/Z</code> uses Global or Local depending on header + double-tap <code>XX/YY/ZZ</code>; <code>R R</code> enters trackball mode.</li>
+        <li><code>S</code>: radial distance ratio <code>d_curr / d_start</code> from projected origin. Drop <code>S Z</code> / hide <code>scaleZ</code> from active gizmos.</li>
+      </ul>
+    </li>
+    <li><strong>Add Blender transform controls:</strong> <code>Shift+X/Y/Z</code> planar locks, <code>Shift</code> 0.1&times; precision, <code>Ctrl</code> snap, direct numeric typing (<code>-45</code>, <code>1.25</code>, <code>Enter</code>), multi-bone pivot points, and optional <strong>Auto-IK</strong> during <code>G</code> (writes parent rotations only, bakes 100% FK).</li>
+  </ul>
+
+  <!-- 3 -->
+  <h2 id="coords">3. Render-space normalization (fixes Defect #1)</h2>
+  <p>
+    Currently, <code>rotationQuat</code> is stored in UE axes in the document while <code>Inspector.tsx:60</code>
+    calls <code>decomposeUE(q)</code> expecting render axes. Fix this at the root rather than patching one call site:
+  </p>
+  <pre><code>// packages/core/src/rig.ts
+// Render frame: +X right, +Y up, +Z toward viewer (right-handed)
+export function toRenderQuat(ue: Quat): Quat {
+  return normalizeQuat({ x: ue.x, y: ue.z, z: -ue.y, w: ue.w });
+}
+
+export function toUEQuat(render: Quat): Quat {
+  return normalizeQuat({ x: render.x, y: -render.z, z: render.y, w: render.w });
+}</code></pre>
+  <ul>
+    <li><strong>Import (<code>transformToPose</code>):</strong> Convert incoming UE quaternion via <code>toRenderQuat</code> immediately.</li>
+    <li><strong>Document, evaluator, Inspector, gizmos:</strong> Operate exclusively on render-space quaternions. <code>decomposeEuler</code> / <code>composeEuler</code> in <code>Inspector.tsx</code> always see render-space quaternions.</li>
+    <li><strong>Export (<code>mergeToSnapshots</code>):</strong> Convert evaluated render-space pose quaternion back with <code>toUEQuat</code>.</li>
+    <li><strong>Keying invariant:</strong> All existing slerp and cubic-bezier key math behaves identically because <code>toRenderQuat</code> is a rigid orthogonal basis permutation.</li>
+  </ul>
+
+  <!-- 4 -->
+  <h2 id="pose-delta">4. Rest pose vs. pose delta &amp; bone axes</h2>
+
+  <h3>4.1 Separating Bind (Rest) Pose from Pose Delta</h3>
+  <p>
+    In Blender, a bone's pose channels are relative to its Edit/Rest Pose: zero location and identity rotation
+    at rest. Currently, <code>pose</code> holds absolute parent-local transforms, mixing authored rig proportions
+    with animation deltas.
+  </p>
+
+  <div class="diagram-wrap">
+    <svg viewBox="0 0 780 185" width="100%" style="max-width:760px" aria-label="Parent-local FK vs Blender Rest+Delta FK">
+      <rect x="8" y="10" width="365" height="162" rx="8" fill="#fff" stroke="#cbd5e1"/>
+      <text x="22" y="34" font-size="13" font-weight="700" fill="#0f172a">Smack Studio Stored Snapshot (Export)</text>
+      <text x="22" y="58" font-size="12" fill="#334155">pose.pos = parent-local (x, y, z)</text>
+      <text x="22" y="78" font-size="12" fill="#334155">pose.quat = parent-local UE quat</text>
+      <text x="22" y="108" font-size="12" fill="#475569">worldPos  = P.world + R(P.quat) * pose.pos</text>
+      <text x="22" y="128" font-size="12" fill="#475569">worldQuat = P.quat * toRender(pose.quat)</text>
+      <text x="22" y="156" font-size="11" fill="#64748b">Rest bone reads e.g. x=4.2, y=-1.8, roll=-75°</text>
+
+      <path d="M 382 91 L 408 91" stroke="#2563eb" stroke-width="2.5" marker-end="url(#arrow)"/>
+      <defs>
+        <marker id="arrow" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+          <path d="M 0 1 L 8 5 L 0 9 z" fill="#2563eb"/>
+        </marker>
+      </defs>
+
+      <rect x="415" y="10" width="357" height="162" rx="8" fill="#eff6ff" stroke="#93c5fd"/>
+      <text x="429" y="34" font-size="13" font-weight="700" fill="#1e3a8a">Blender Pose-Delta Model (Editor)</text>
+      <text x="429" y="58" font-size="12" fill="#1e293b">deltaPos  = bone rest-local (0, 0, 0 at rest)</text>
+      <text x="429" y="78" font-size="12" fill="#1e293b">deltaQuat = bone rest-local (identity at rest)</text>
+      <text x="429" y="108" font-size="12" fill="#1e40af">localPos  = bind.pos + R(bind.quat * B) * deltaPos</text>
+      <text x="429" y="128" font-size="12" fill="#1e40af">localQuat = bind.quat * B * deltaQuat * inv(B)</text>
+      <text x="429" y="156" font-size="11" fill="#2563eb">Rest bone reads 0, 0, 0 and 0°, 0°, 0°; Alt+G/R/S = reset</text>
+    </svg>
+    <div class="diagram-caption">
+      <strong>Basis offset <code>B</code>:</strong> <code>B = quatFromAxisAngle(Z, -90°)</code> aligns Blender's
+      <code>+Y</code> bone-length axis to Smack Studio's <code>+X</code> blade direction.
+    </div>
+  </div>
+
+  <h3>4.2 Exact Composition Equations</h3>
+  <p>
+    Let <code>bind</code> be the bone's entry in <code>bindTransformList</code> (already converted to Render Space),
+    and let <code>B = quatFromZ(-90°)</code> map Blender bone-local axes (<code>+Y</code> along bone, <code>+X/+Z</code> perpendicular)
+    onto Smack Studio's native bone frame (<code>+X</code> along bone):
+  </p>
+  <pre><code>// Rest orientation of this bone in parent-local space, with +Y along bone length:
+restFrameQuat = bind.localQuat * B
+
+// Given editor pose deltas (deltaPos, deltaQuat) in Blender bone-local frame:
+parentLocalPos  = bind.localPos + rotate(restFrameQuat, pose.deltaPos)
+parentLocalQuat = normalize(bind.localQuat * B * pose.deltaQuat * conjugate(B))
+
+// Topological FK step (unchanged hierarchy rule):
+worldPos  = parentWorldPos + rotate(parentWorldQuat, parentLocalPos)
+worldQuat = normalize(parentWorldQuat * parentLocalQuat)
+
+// Gizmo &amp; local-axis frame for this bone in world space:
+boneWorldFrame = normalize(worldQuat * B)   // +Y points head -&gt; tail</code></pre>
+
+  <p>
+    <strong>Why this is 100% lossless on import &amp; export:</strong>
+  </p>
+  <pre><code>// Import snapshot -&gt; editor delta:
+pose.deltaPos  = rotate(conjugate(restFrameQuat), snapshot.localPos - bind.localPos)
+pose.deltaQuat = normalize(conjugate(B) * conjugate(bind.localQuat) * snapshot.localQuat * B)
+
+// Export editor delta -&gt; snapshot:
+snapshot.localPos  = bind.localPos + rotate(restFrameQuat, pose.deltaPos)
+snapshot.localQuat = toUEQuat(normalize(bind.localQuat * B * pose.deltaQuat * conjugate(B)))</code></pre>
+  <p>
+    <strong>Note on artwork binding (<code>scene.ts</code>):</strong> <code>buildFrameDraw</code> computes
+    <code>delta = posedWorldQuat * conjugate(bindWorldQuat)</code>. That formula does not change at all—the
+    artwork pivot contract (0.74 px mean error) remains untouched.
+  </p>
+
+  <h3>4.3 Pose Reset Shortcuts</h3>
+  <ul>
+    <li><code>Alt+G</code>: sets <code>deltaPos = (0, 0, 0)</code> on selected bones (and auto-keys if enabled).</li>
+    <li><code>Alt+R</code>: sets <code>deltaQuat = identity</code> on selected bones.</li>
+    <li><code>Alt+S</code>: sets <code>scaleX = 1, scaleY = 1</code> on selected bones.</li>
+  </ul>
+
+  <!-- 5 -->
+  <h2 id="grab">5. G: Grab via ray-plane projection</h2>
+  <p>
+    Replace the fixed <code>dx * 0.02</code> / <code>dy * 0.02</code> pixel formula with camera ray-plane
+    projection so the bone stays <strong>pixel-locked to the cursor</strong> at every zoom level and camera orbit angle.
+  </p>
+
+  <h3>5.1 World-Space Delta Calculation</h3>
+  <ol>
+    <li>At <code>startTransform</code>, store <code>pivotWorld = boneStart.worldPos</code> and construct a drag plane passing through <code>pivotWorld</code> with normal <code>N = normalize(cameraForward)</code>.</li>
+    <li>Cast pointer rays at <code>startMouse</code> and <code>currMouse</code> against plane <code>(pivotWorld, N)</code> to obtain <code>hitStart</code> and <code>hitCurr</code>.</li>
+    <li>Compute unconstrained world translation: <code>worldDelta = hitCurr - hitStart</code>.</li>
+    <li>Apply constraint if active:
+      <ul>
+        <li><strong>Unconstrained (<code>G</code>):</strong> <code>constrainedDelta = worldDelta</code>. (In 2D Front Ortho, <code>N = (0,0,-1)</code>, so <code>worldDelta.z === 0</code> automatically.)</li>
+        <li><strong>Axis lock (<code>G X / Y / Z</code>):</strong> Let <code>axisDir</code> be unit Global or Local axis (using <code>boneWorldFrame</code> for Local).
+          If <code>|dot(axisDir, N)| &lt; 0.96</code>, project: <code>constrainedDelta = axisDir * dot(worldDelta, axisDir)</code>.
+          If looking nearly straight down <code>axisDir</code> (e.g. <code>G Z</code> in Front Ortho!), intersect the mouse ray with a plane containing <code>axisDir</code> whose normal is perpendicular to <code>axisDir</code> and faces the camera best, or fall back to viewport-scaled screen drag along projected <code>axisDir</code> (or horizontal screen delta when <code>axisDir</code> is view-aligned).</li>
+        <li><strong>Planar exclusion (<code>G Shift+X/Y/Z</code>):</strong> Cast rays directly onto the plane through <code>pivotWorld</code> with normal = <code>axisDir</code> instead of <code>cameraForward</code>.</li>
+      </ul>
+    </li>
+    <li>Convert <code>constrainedDelta</code> into the bone's <code>deltaPos</code> channel:
+      <pre><code>// Target world position for bone origin:
+targetWorldPos = boneStart.worldPos + constrainedDelta
+// Express in parent-local, then in bone rest-local frame:
+parentLocalTarget = rotate(conjugate(parentWorldQuat), targetWorldPos - parentWorldPos)
+pose.deltaPos     = rotate(conjugate(restFrameQuat), parentLocalTarget - bind.localPos)</code></pre>
+    </li>
+  </ol>
+
+  <h3>5.2 Fixing <code>G Z</code> (Defect #3 &amp; #4)</h3>
+  <ul>
+    <li><code>G Z</code> now writes true bone <code>z</code> (via <code>pose.deltaPos</code> projected into parent/bind space). It physically moves the bone and its bound layers along the view axis.</li>
+    <li><code>depthOffset</code> is removed from <code>G</code> completely. Expose <code>depthOffset</code> in the Inspector / layer draw-order panel (and optional shortcut such as <code>Alt+PageUp / PageDown</code>).</li>
+  </ul>
+
+  <!-- 6 -->
+  <h2 id="rotate">6. R: Rotate via screen pivot &amp; R-R trackball</h2>
+  <p>
+    Replace <code>dx * 0.6 deg</code> with Blender's pivot-centered screen angle and view-aware axis sign.
+  </p>
+
+  <h3>6.1 Screen-Pivot Unwrapped Angle</h3>
+  <pre><code>// At startTransform:
+pivot2D = projectToScreen(pivotWorld, camera)   // for multi-select, use active Pivot Point
+prevAngle = atan2(startMouse.y - pivot2D.y, startMouse.x - pivot2D.x)
+accumAngle = 0
+
+// On pointer move:
+currAngle = atan2(currMouse.y - pivot2D.y, currMouse.x - pivot2D.x)
+step = wrapToMinusPiPlusPi(currAngle - prevAngle)
+prevAngle = currAngle
+accumAngle += step * (shiftHeld ? 0.1 : 1.0)
+theta = ctrlHeld ? snap(accumAngle, shiftHeld ? 1° : 5°) : accumAngle</code></pre>
+  <p>
+    Guard against cursor starting on top of <code>pivot2D</code>: if <code>hypot(mouse - pivot2D) &lt; 4px</code> on start,
+    anchor <code>prevAngle</code> on the first move that clears 4 px (or fall back to horizontal drag).
+  </p>
+
+  <h3>6.2 Rotation Modes &amp; Axis Resolution</h3>
+  <table>
+    <thead>
+      <tr>
+        <th>Gesture</th>
+        <th>Axis <code>A</code> (world unit vector)</th>
+        <th>Sign &amp; Quaternion Update</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>R</code> (no axis)</td>
+        <td><code>cameraForward</code> (view axis pointing into screen; flip for camera-to-object convention)</td>
+        <td><code>worldQ = axisAngle(A, screenSign * theta) * startWorldQuat</code>. Exact in-plane roll in 2D; screen-plane rotation in 3D.</td>
+      </tr>
+      <tr>
+        <td><code>R X / Y / Z</code> (Global)</td>
+        <td><code>(1,0,0)</code>, <code>(0,1,0)</code>, <code>(0,0,1)</code></td>
+        <td>Multiply <code>theta</code> by <code>sign(dot(A, toCamera))</code> so clockwise on screen matches right-hand rule from viewer's side.</td>
+      </tr>
+      <tr>
+        <td><code>R X X / Y Y / Z Z</code> (Local)</td>
+        <td>Column X, Y, or Z of <code>startBoneWorldFrame</code></td>
+        <td>Same camera-facing sign check. <code>R Y Y</code> cleanly twists the bone around its own length axis!</td>
+      </tr>
+      <tr>
+        <td><code>R R</code> (Trackball)</td>
+        <td>Simultaneous <code>cameraRight</code> &amp; <code>cameraUp</code></td>
+        <td><code>qTrack = axisAngle(camRight, dy * rate) * axisAngle(camUp, dx * rate)</code> (with <code>rate = 180° / min(viewportW, viewportH)</code>).</td>
+      </tr>
+    </tbody>
+  </table>
+  <p>
+    Convert the resulting <code>worldQ</code> back to the stored pose delta:
+  </p>
+  <pre><code>parentLocalQ   = normalize(conjugate(parentWorldQuat) * worldQ)
+pose.deltaQuat = normalize(conjugate(B) * conjugate(bind.localQuat) * parentLocalQ * B)</code></pre>
+
+  <!-- 7 -->
+  <h2 id="scale">7. S: Scale via radial pivot ratio</h2>
+  <p>
+    Replace <code>1 + dx * 0.006</code> with radial distance ratio around <code>pivot2D</code>:
+  </p>
+  <pre><code>d0 = max(6, hypot(startMouse.x - pivot2D.x, startMouse.y - pivot2D.y))
+d1 = hypot(currMouse.x - pivot2D.x, currMouse.y - pivot2D.y)
+rawFactor = d1 / d0
+// Support Precision (Shift) and Snapping (Ctrl):
+factor = max(0.05, applyPrecisionAndSnap(rawFactor))</code></pre>
+  <ul>
+    <li><strong><code>S</code> (unconstrained):</strong> scales both <code>scaleX</code> and <code>scaleY</code> uniformly by <code>factor</code>.</li>
+    <li><strong><code>S X</code> / <code>S Y</code>:</strong> scales single channel (`scaleX` or `scaleY`) in bone-local frame (remembering <code>+Y</code> is along bone length and <code>+X</code> is width if basis <code>B</code> is applied—check layer quad axis alignment in <code>scene.ts</code>!).</li>
+    <li><strong><code>S Z</code> / <code>scaleZ</code> (Defect #2):</strong> Remove <code>S Z</code> from the scale gesture and hide <code>scaleZ</code> from the Inspector unless a renderer consumes it. Preserve existing imported <code>scaleZ</code> values silently on round-trip export.</li>
+    <li><strong>Non-propagating scale:</strong> Keep <code>Inherit Scale: None</code> behaviour (child bone positions and child gizmos never scale). Never fake scale inheritance in the viewport because Smack Studio does not inherit scale.</li>
+  </ul>
+
+  <div class="callout warn">
+    <strong>Important check on <code>S X / S Y</code> vs basis <code>B</code></strong>
+    In <code>scene.ts</code>, layer quads scale along the bone's native axes (<code>width = 26 * scaleX</code>,
+    <code>height = 26 * scaleY</code>). If a bone is rotated 0° in bind pose, bone-native <code>X</code> is screen horizontal
+    and <code>Y</code> is screen vertical—which already matches Blender's 2D Front view! Only remap <code>S X/Y</code>
+    if you remap <code>scaleX/Y</code> consistently with <code>B</code>; otherwise keep <code>S X</code> = quad width and
+    <code>S Y</code> = quad height, or project the locked world/local axis onto the quad's XY channels.
+  </div>
+
+  <!-- 8 -->
+  <h2 id="modifiers">8. Space toggling, planar locks, snap &amp; numeric input</h2>
+  <p>Implement a unified modal transform controller in <code>App.tsx</code> shared across <code>G</code>, <code>R</code>, and <code>S</code>:</p>
+  <ul>
+    <li><strong>Transform Orientation Header (Fixes Defect #5):</strong> Dropdown with <code>Global</code> / <code>Local</code> (and optional <code>View</code>). Applies uniformly to <code>G</code>, <code>R</code>, and <code>S</code>.</li>
+    <li><strong>Axis key state machine (on pressing <code>X</code>, <code>Y</code>, or <code>Z</code>):</strong>
+      <ol>
+        <li>First press: lock to <code>axis</code> in the header's current orientation (<code>Global</code> or <code>Local</code>).</li>
+        <li>Second press (same key): flip orientation for this gesture (<code>Global &harr; Local</code>).</li>
+        <li>Third press (same key): clear constraint back to unconstrained.</li>
+        <li><code>Shift + X/Y/Z</code>: lock to the plane perpendicular to that axis (for <code>G</code> and <code>S</code>).</li>
+      </ol>
+    </li>
+    <li><strong>Modifiers held during drag:</strong>
+      <ul>
+        <li><code>Shift</code>: <code>0.1&times;</code> fine precision on incremental pointer delta from the moment <code>Shift</code> is pressed (no jump on press/release).</li>
+        <li><code>Ctrl</code>: snap to increments (<code>G</code>: <code>0.5</code> or <code>0.1</code> rig units; <code>R</code>: <code>5°</code> / <code>1°</code> with Shift; <code>S</code>: <code>0.1</code> / <code>0.05</code>).</li>
+      </ul>
+    </li>
+    <li><strong>Numeric keyboard entry during modal G/R/S:</strong>
+      <ul>
+        <li>Accept digits <code>0–9</code>, <code>.</code>, <code>-</code> (toggles sign), <code>Backspace</code>, and <code>=</code>/<code>Tab</code> if needed.</li>
+        <li>While numeric text is non-empty, mouse drag is bypassed and the typed number drives the active transform (rig units for <code>G</code>, degrees for <code>R</code>, multiplier for <code>S</code>).</li>
+        <li>Clearing numeric input back to empty returns live control to the cursor.</li>
+      </ul>
+    </li>
+    <li><strong>Viewport HUD &amp; guides:</strong>
+      <ul>
+        <li>Draw infinite axis guideline through <code>pivotWorld</code> in red (<code>X</code>), green (<code>Y</code>), or blue (<code>Z</code>); brighter/solid for Global, dashed or slightly muted for Local.</li>
+        <li>Draw dotted rubber-band line from <code>pivot2D</code> to cursor during <code>R</code> and <code>S</code>.</li>
+        <li>Show live header status: e.g. <code>Rot: -32.5° (Local Y)  [Shift: Precision | Ctrl: Snap | R: Trackball]</code>.</li>
+      </ul>
+    </li>
+  </ul>
+
+  <!-- 9 -->
+  <h2 id="ergonomics">9. Blender ergonomics: Auto-IK, gizmos, pivots, mirror</h2>
+
+  <h3>9.1 Auto-IK (100% FK Export)</h3>
+  <p>
+    In Blender Pose Mode, enabling <strong>Auto-IK</strong> lets you press <code>G</code> on a hand or foot and
+    bend the entire arm/leg naturally. Because Auto-IK only modifies <strong>ancestor bone rotations</strong> (leaving
+    bone lengths and child offsets fixed), the result exports cleanly as pure Smack Studio FK keyframes.
+  </p>
+  <ul>
+    <li>Add an <strong>Auto-IK</strong> toggle in the viewport header (and optional <code>MouseWheel Up/Down</code> during <code>G</code> to grow/shrink chain length, matching Blender).</li>
+    <li>Default chain limit: walk up <code>parentIndex</code> up to 2–3 ancestors (stop before root/hip unless overridden, or stop at a branch point where a parent has &gt;1 child).</li>
+    <li>Solve via <strong>2-bone analytic IK</strong> (for length-2 chains like upper-arm + forearm, using current bend plane as pole hint) or <strong>CCD / FABRIK rotation-only solver</strong> (for length &ge; 3).</li>
+    <li>Write and auto-key <code>rotationQuat</code> on the ancestor bones touched by the solver; do not overwrite child <code>deltaPos</code> unless the chain cannot reach and root translation is explicitly enabled.</li>
+  </ul>
+
+  <h3>9.2 Octahedral Bone Gizmos &amp; Parent Lines</h3>
+  <ul>
+    <li>Replace the flat 2D blade in <code>bones.ts</code> with a shaded <strong>octahedral bone prism</strong> oriented along <code>boneWorldFrame</code> (<code>+Y</code> head to tail, flat shaded faces so 3D <em>spin</em> and <em>tilt</em> are immediately legible in 2.5D/3D).</li>
+    <li>Draw a subtle <strong>axis triad / roll tick</strong> on the active bone so twist angle is unambiguous.</li>
+    <li>Draw dotted <strong>parent relationship lines</strong> from unconnected child heads to parent heads.</li>
+    <li>Color states matching Blender Pose Mode: unselected (slate/bone color), selected (orange outline), active bone (cyan/bright orange), keyed-at-current-frame indicator.</li>
+  </ul>
+
+  <h3>9.3 Multi-Bone Selection &amp; Pivot Points (<code>.</code> menu)</h3>
+  <ul>
+    <li>Support <code>Shift+Click</code> multi-selection, <code>B</code> box select, and <code>]</code> / <code>[</code> hierarchy walk (select child / parent).</li>
+    <li>Support Pivot Point modes:
+      <ul>
+        <li><strong>Individual Origins:</strong> each selected bone rotates/scales around its own origin (ideal for curling spines, tails, or fingers together with <code>R</code>).</li>
+        <li><strong>Median Point:</strong> average world position of selected bone origins (moves/rotates/scales selection as a group; update each bone's world position + orientation and convert back to <code>deltaPos</code>/<code>deltaQuat</code>).</li>
+        <li><strong>Active Element:</strong> pivot at the last-selected bone's world origin.</li>
+      </ul>
+    </li>
+  </ul>
+
+  <h3>9.4 Pose Copy &amp; Paste Flipped (<code>Ctrl+C</code> / <code>Ctrl+Shift+V</code>)</h3>
+  <p>
+    For rigs with mirrored limb names (<code>.L</code>/<code>.R</code>, <code>_L</code>/<code>_R</code>, <code>Left</code>/<code>Right</code>),
+    implement Pose Copy and Paste Flipped across the X mirror plane:
+  </p>
+  <pre><code>// Mirror deltaPos and deltaQuat across world X=0 plane (for symmetric rigs):
+mirroredPos  = (-pos.x, pos.y, pos.z)
+mirroredQuat = (q.x, -q.y, -q.z, q.w)   // reflect rotation axis across YZ plane</code></pre>
+
+  <!-- 10 -->
+  <h2 id="export-bake">10. Baking back to Smack Studio snapshots</h2>
+  <p>
+    All Smack Studio file constraints stay identical to the original spec:
+  </p>
+  <ul>
+    <li><strong>Bake loop (<code>mergeToSnapshots</code>):</strong> For every keyed frame, evaluate every bone's <code>(deltaPos, deltaQuat, scaleX, scaleY, scaleZ, depthOffset)</code> &rarr; compose into parent-local Render Space &rarr; convert quaternion via <code>toUEQuat</code> &rarr; emit full-rig snapshot &rarr; prune redundant keys/frames as today.</li>
+    <li><strong>Euler fields:</strong> Still write <code>rotation = 0, tilt = 0, spin = 0</code> on export; quaternion remains the sole rotation truth.</li>
+    <li><strong><code>applyScaleToChildren</code>:</strong> Write <code>true</code> on export (unread by game), preserve non-propagating scale in editor.</li>
+    <li><strong><code>NearestConfig</code> &amp; <code>LAYERCONFIGROTATION_None</code>:</strong> Unchanged; evaluated from <code>posedWorldQuat</code> and <code>bindWorldQuat</code>.</li>
+  </ul>
+
+  <!-- 11 -->
+  <h2 id="touchpoints">11. File &amp; symbol implementation map</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>File</th>
+        <th>Symbols to update / add</th>
+        <th>Change summary</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>packages/core/src/rig.ts</code></td>
+        <td><code>toRenderQuat</code>, <code>toUEQuat</code>, <code>transformToPose</code>, <code>computeSkeleton</code>, <code>solveAutoIK</code></td>
+        <td>Normalize to Render Space on import; evaluate rest-pose + pose-delta with basis <code>B</code>; add 2-bone/CCD Auto-IK helper.</td>
+      </tr>
+      <tr>
+        <td><code>packages/core/src/document.ts</code></td>
+        <td><code>evaluateScalar</code>, <code>evaluateQuat</code>, <code>mergeToSnapshots</code></td>
+        <td>Default fallback for unkeyed delta channels is <code>(0,0,0)</code> / <code>identity</code> / <code>(1,1)</code>; bake delta + bind back to UE snapshot on export.</td>
+      </tr>
+      <tr>
+        <td><code>packages/core/src/scene.ts</code></td>
+        <td><code>buildFrameDraw</code> (+ cleanup lines 126, 142)</td>
+        <td>Verify <code>buildFrameDraw</code> consumes evaluated world skeleton seamlessly; strip the 4 MB mojibake comments in a separate commit.</td>
+      </tr>
+      <tr>
+        <td><code>packages/app/src/App.tsx</code></td>
+        <td><code>Transform</code>, <code>startTransform</code>, <code>applyTransform</code></td>
+        <td>Replace pixel rates with ray-plane <code>G</code>, screen-pivot <code>R</code> (+ <code>R R</code> trackball), radial <code>S</code>; add double-tap <code>XX/YY/ZZ</code>, <code>Shift+X/Y/Z</code>, <code>Shift</code>/<code>Ctrl</code>, numeric typing, <code>Alt+G/R/S</code>.</td>
+      </tr>
+      <tr>
+        <td><code>packages/app/src/editor/Inspector.tsx</code></td>
+        <td><code>angles</code>, <code>setAngle</code>, transform fields</td>
+        <td>Read/write render-space pose deltas cleanly (<code>0,0,0</code> at rest); add Quaternion / Euler XYZ display toggle; hide <code>scaleZ</code>; keep <code>depthOffset</code> separate from <code>z</code>.</td>
+      </tr>
+      <tr>
+        <td><code>packages/app/src/viewport/bones.ts</code></td>
+        <td><code>boneTip</code>, octahedral mesh renderer</td>
+        <td>Orient visual bone along <code>boneWorldFrame</code> (<code>+Y</code> head to tail); render shaded octahedrons, parent relationship lines, and modal axis/pivot guides.</td>
+      </tr>
+      <tr>
+        <td><code>packages/app/src/editor/store.ts</code></td>
+        <td><code>RIG_CHANNELS</code>, selection, orientation, pivot mode</td>
+        <td>Store multi-bone selection, active bone, Global/Local orientation, Pivot Point mode, and Auto-IK toggle; preserve single-undo-entry gesture rule.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <!-- 12 -->
+  <h2 id="defects">12. Defect resolution matrix (#1–#7)</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>#</th>
+        <th>Original Defect</th>
+        <th>Status</th>
+        <th>Resolution in this spec</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>1</td>
+        <td>Inspector decomposes UE quat as render space</td>
+        <td><span class="badge badge-high">Fixed</span></td>
+        <td>Normalize document quaternions to Render Space on import; convert to UE only on export (<a href="#coords">Section 3</a>).</td>
+      </tr>
+      <tr>
+        <td>2</td>
+        <td><code>scaleZ</code> dead channel</td>
+        <td><span class="badge badge-med">Resolved</span></td>
+        <td>Drop <code>S Z</code> and hide <code>scaleZ</code> from UI while silently preserving imported values on round-trip (<a href="#scale">Section 7</a>).</td>
+      </tr>
+      <tr>
+        <td>3</td>
+        <td><code>G Z</code> edits <code>depthOffset</code> instead of <code>z</code></td>
+        <td><span class="badge badge-high">Fixed</span></td>
+        <td><code>G Z</code> moves true bone <code>z</code>; <code>depthOffset</code> moves to Inspector / layer order controls (<a href="#grab">Section 5.2</a>).</td>
+      </tr>
+      <tr>
+        <td>4</td>
+        <td><code>depthOffset</code> inert under default <code>sort=stack</code></td>
+        <td><span class="badge badge-med">Decoupled</span></td>
+        <td>No longer masquerades as translation; inspect/verify shipped 3D sort mode separately without blocking <code>G/R/S</code>.</td>
+      </tr>
+      <tr>
+        <td>5</td>
+        <td>Local/World toggle only affects <code>G</code></td>
+        <td><span class="badge badge-ok">Fixed</span></td>
+        <td>Header orientation + double-tap <code>XX/YY/ZZ</code> applies consistently to <code>G</code>, <code>R</code>, and <code>S</code> (<a href="#modifiers">Section 8</a>).</td>
+      </tr>
+      <tr>
+        <td>6</td>
+        <td>Screen-pixel rates vary with zoom</td>
+        <td><span class="badge badge-ok">Fixed</span></td>
+        <td>Ray-plane intersection (<code>G</code>), screen-pivot <code>atan2</code> (<code>R</code>), and radial ratio (<code>S</code>) are all zoom-invariant.</td>
+      </tr>
+      <tr>
+        <td>7</td>
+        <td>4 MB mojibake comments in <code>scene.ts</code></td>
+        <td><span class="badge badge-med">Action</span></td>
+        <td>Strip lines 126 and 142 of <code>packages/core/src/scene.ts</code> in an isolated cleanup commit before transform work.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <!-- 13 -->
+  <h2 id="invariants">13. Preserved &amp; updated invariants</h2>
+  <ol>
+    <li><strong>Pivot equals bind joint:</strong> Config pivot fractions still land on <code>bindWorldPos</code> within ~1 px.</li>
+    <li><strong>Topological evaluation by <code>parentIndex</code>:</strong> Never sort by <code>depth</code> or array index.</li>
+    <li><strong>World transforms derived, never stored:</strong> Pose stores bone-local deltas from bind; world state is recomputed every frame.</li>
+    <li><strong>Scale never propagates:</strong> <code>Inherit Scale = None</code> everywhere in viewport and export.</li>
+    <li><strong>Bone <code>z</code> is geometry; <code>depthOffset</code> is draw-order bias:</strong> Never conflate them in gizmos or sorting.</li>
+    <li><strong>Quaternion is the only rotation state (now in Render Space internally):</strong> UE conversion happens strictly at file load/save.</li>
+    <li><strong>One gesture = one undo entry:</strong> Live drags, Auto-IK updates, and <code>Alt+G/R/S</code> resets push a single undo step and auto-key only touched channels.</li>
+    <li><strong>Zoom-invariant cursor fidelity (replaces old invariant #9):</strong> During <code>G</code>, the bone stays pinned to the cursor; during <code>R</code>, rotation tracks angular motion around the pivot; during <code>S</code>, scale tracks radial ratio.</li>
+  </ol>
+
+  <!-- 14 -->
+  <h2 id="verify">14. Verification recipe</h2>
+  <pre><code>npm run typecheck
+npm test
+npm run test:load</code></pre>
+  <p>After implementing, verify both the existing regression anchors (0.74 px pivot mean, 60&times;88 composite, 12 keyframes within 2 px) and these Blender 1:1 checks:</p>
+  <ol>
+    <li><strong>Rest-pose readout:</strong> On an unkeyed frame, every bone reads <code>(0, 0, 0)</code> position, <code>(0°, 0°, 0°)</code> rotation, <code>(1, 1)</code> scale in the Inspector.</li>
+    <li><strong>Quaternion round-trip:</strong> Import a file with non-trivial tilted/spun bones, immediately export without edits, and diff—world poses and UE quaternions must match within float epsilon.</li>
+    <li><strong>Cursor-locked <code>G</code> at 0.25&times;, 1&times;, 4&times; zoom:</strong> Start <code>G</code> on a hand; regardless of viewport zoom, the joint stays directly under the cursor.</li>
+    <li><strong><code>G Z</code> moves true Z:</strong> In 2.5D/3D view, <code>G Z</code> translates the bone and its card along world/local Z; <code>depthOffset</code> stays unchanged.</li>
+    <li><strong><code>R</code> vs <code>R Y Y</code> vs <code>R R</code>:</strong> In 3D orbit view, <code>R</code> rotates parallel to the screen plane; <code>R Y Y</code> twists the bone around its own head-to-tail axis; <code>R R</code> tracks 2D mouse motion smoothly in 3D.</li>
+    <li><strong>Numeric &amp; modifiers:</strong> <code>R Z - 4 5 Enter</code> rotates exactly <code>-45°</code>; holding <code>Shift</code> slows drag by <code>10&times;</code>; holding <code>Ctrl</code> snaps to <code>5°</code>; <code>Esc</code> restores pre-gesture pose and leaves 0 undo steps.</li>
+    <li><strong>Auto-IK + FK bake:</strong> Enable Auto-IK, grab a hand with <code>G</code>, verify shoulder and elbow bend naturally, then export and confirm only valid FK rotation keys were baked into <code>character.txt</code>.</li>
+    <li><strong><code>Alt+G / Alt+R / Alt+S</code>:</strong> Each resets only its corresponding channels back to rest without disturbing other channels or other bones.</li>
+  </ol>
+
+  <footer>
+    End of handoff. When this document and the code disagree, verify against the shipped <code>character.txt</code> bakes and update this document in the same commit.
+  </footer>
+
+</div>
+</body>
+</html>

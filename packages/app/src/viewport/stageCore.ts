@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { compareLayerDrawOrder } from '@smack/core';
 import type { FrameDraw, TextureEntry } from '@smack/core';
 
 /** The game's three editor cameras (features/01, features/02): a flat front view, an
@@ -32,8 +33,10 @@ export interface SpriteEntry {
   spin: number;
   /** Full pose orientation, used by the billboard to keep tilt and spin when the camera orbits. */
   poseQuat: THREE.Quaternion;
-  /** Layer sort key in rig units, used to paint layers back-to-front per camera side. */
-  depth: number;
+  /** Rig units along the view axis (bone z only), for parallax in the tilted views. */
+  spatialDepth: number;
+  /** Authored `depthOffset`, draw-order bias only. */
+  depthBias: number;
   /** Far shell of the slab, drawn before the front one. */
   back?: THREE.Mesh;
 
@@ -1080,6 +1083,97 @@ export function activeCamera(state: StageState): THREE.Camera {
   return state.mode === '3d' ? state.persp : state.ortho;
 }
 
+export interface StageVec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+/**
+ * The small imperative surface the transform controller needs from the viewport: where a rig-space
+ * point lands on screen, what a pointer ray hits on a plane, and the camera basis. Keeping it in
+ * stageCore means App never reaches into Three.js internals or the orbit state.
+ */
+export interface StageApi {
+  /** Rig-space point -> CSS client coordinates (the renderer's rect is already included). */
+  projectToClient(p: StageVec3): { x: number; y: number };
+  /** Client coordinates -> point on the plane through `point` with normal `normal`, in rig space. */
+  pointerOnPlane(clientX: number, clientY: number, point: StageVec3, normal: StageVec3): StageVec3 | null;
+  /** Camera axes in rig space: forward points into the screen, right/up follow the screen. */
+  cameraBasis(): { forward: StageVec3; right: StageVec3; up: StageVec3 };
+  /** World units covered by one CSS pixel at the depth of `p` (rig units are the same scale). */
+  worldPerPixelAt(p: StageVec3): number;
+  viewportSize(): { w: number; h: number };
+}
+
+function worldToRigVector(x: number, y: number, z: number): StageVec3 {
+  return { x, y: z, z: -y };
+}
+
+export function createStageApi(state: StageState): StageApi {
+  const rectOf = () => state.renderer.domElement.getBoundingClientRect();
+
+  return {
+    projectToClient(p) {
+      const rect = rectOf();
+      const v = new THREE.Vector3(p.x, p.y, p.z).project(activeCamera(state));
+      return {
+        x: rect.left + ((v.x + 1) / 2) * rect.width,
+        y: rect.top + ((1 - v.y) / 2) * rect.height,
+      };
+    },
+
+    pointerOnPlane(clientX, clientY, point, normal) {
+      const rect = rectOf();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      state.pointer.set(
+        ((clientX - rect.left) / rect.width) * 2 - 1,
+        -(((clientY - rect.top) / rect.height) * 2 - 1),
+      );
+      state.raycaster.setFromCamera(state.pointer, activeCamera(state));
+      const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(
+        new THREE.Vector3(normal.x, normal.y, normal.z).normalize(),
+        new THREE.Vector3(point.x, point.y, point.z),
+      );
+      const hit = state.raycaster.ray.intersectPlane(plane, new THREE.Vector3());
+      return hit ? worldToRigVector(hit.x, hit.y, hit.z) : null;
+    },
+
+    cameraBasis() {
+      const cam = activeCamera(state);
+      const forward = cam.getWorldDirection(new THREE.Vector3());
+      const right = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 0);
+      const up = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1);
+      return {
+        forward: worldToRigVector(forward.x, forward.y, forward.z),
+        right: worldToRigVector(right.x, right.y, right.z),
+        up: worldToRigVector(up.x, up.y, up.z),
+      };
+    },
+
+    worldPerPixelAt(p) {
+      const rect = rectOf();
+      const cam = activeCamera(state);
+      if (rect.height <= 0) return 0;
+      if (cam instanceof THREE.PerspectiveCamera) {
+        const world = new THREE.Vector3(p.x, p.y, p.z);
+        const forward = cam.getWorldDirection(new THREE.Vector3());
+        const dist = Math.abs(world.sub(cam.position).dot(forward));
+        return (2 * dist * Math.tan((cam.fov * Math.PI) / 360)) / rect.height;
+      }
+      if (cam instanceof THREE.OrthographicCamera) {
+        return (cam.top - cam.bottom) / cam.zoom / rect.height;
+      }
+      return 0;
+    },
+
+    viewportSize() {
+      const rect = rectOf();
+      return { w: rect.width, h: rect.height };
+    },
+  };
+}
+
 /**
  * Paints the layers back to front for the current camera side.
  *
@@ -1211,9 +1305,10 @@ export function applyGridHue(state: StageState, degrees: number): void {
   }
 }
 
-/** Layer order for the tilted views: `stack` is the authored paint order, `depth` sorts by the layer
- *  depth key, `depthneg` the same with the sign flipped. The shipped editor sorts actors by depth, so
- *  this is the switch that says which one its 3D capture matches. */
+/** Layer order for the tilted views: `stack` is the authored paint order, `depth` sorts by the
+ *  layer draw-order key (depthOffset first, bone z as the tie-break), `depthneg` the same flipped.
+ *  The shipped editor sorts its layer actors by depth, so this is the switch that says which one its
+ *  3D capture matches. */
 function sortMode(): 'stack' | 'depth' | 'depthneg' {
   const m = typeof location !== 'undefined' ? /[?&]sort=(stack|depth|depthneg)/.exec(location.search) : null;
   return (m?.[1] as 'stack' | 'depth' | 'depthneg' | undefined) ?? 'stack';
@@ -1232,12 +1327,13 @@ function orderSpriteLayers(state: StageState, cam: THREE.Camera): void {
   // engine sort them by world depth, while the flat frames follow the authored layer stack; the two
   // disagree wherever two layers sit at nearly the same depth (the hip/torso seam). The mode is a
   // switch so the shipped 3D capture can say which one it uses: `?sort=stack|depth|depthneg`.
+  const depthOf = (e: SpriteEntry): { spatial: number; bias: number } => ({ spatial: e.spatialDepth, bias: e.depthBias });
   const list = [...state.sprites.values()].sort((a, b) =>
     sortMode() === 'stack'
       ? a.drawIndex - b.drawIndex
       : sortMode() === 'depth'
-        ? a.depth - b.depth
-        : b.depth - a.depth,
+        ? compareLayerDrawOrder(depthOf(a), depthOf(b))
+        : compareLayerDrawOrder(depthOf(b), depthOf(a)),
   );
   for (let i = 0; i < list.length; i++) {
     const entry = list[i]!;

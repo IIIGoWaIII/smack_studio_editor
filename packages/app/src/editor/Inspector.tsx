@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import type { Channel } from '@smack/core';
-import { composeUE, decomposeUE } from '@smack/core';
+import { composeEuler, decomposeEuler } from '@smack/core';
 import { RIG_CHANNELS, useEditor } from './store';
 
 interface Field {
@@ -15,8 +15,7 @@ const FIELDS: Field[] = [
   { channel: 'z', label: 'z', step: 0.01 },
   { channel: 'scaleX', label: 'scale x', step: 0.01 },
   { channel: 'scaleY', label: 'scale y', step: 0.01 },
-  { channel: 'scaleZ', label: 'scale z', step: 0.01 },
-  { channel: 'depthOffset', label: 'depth', step: 1 },
+  { channel: 'depthOffset', label: 'depth order', step: 1 },
 ];
 
 const DEG = 180 / Math.PI;
@@ -60,17 +59,17 @@ export function Inspector() {
   const angles = (() => {
     const q = valueAt('rotationQuat');
     if (!q || typeof q === 'number') return null;
-    const d = decomposeUE(q);
+    const d = decomposeEuler(q);
     const r = (v: number): number => Math.round(v * 100) / 100;
-    return { tilt: r(d.tilt), roll: r(d.roll), spin: r(d.spin) };
+    return { x: r(d.x), y: r(d.y), z: r(d.z) };
   })();
 
-  const setAngle = (next: Partial<{ tilt: number; roll: number; spin: number }>) => {
-    const base = angles ?? { tilt: 0, roll: 0, spin: 0 };
-    const t2 = next.tilt ?? base.tilt;
-    const r2 = next.roll ?? base.roll;
-    const s2 = next.spin ?? base.spin;
-    setSelectedValue('rotationQuat', composeUE(t2, r2, s2));
+  const setAngle = (next: Partial<{ x: number; y: number; z: number }>) => {
+    const base = angles ?? { x: 0, y: 0, z: 0 };
+    const x2 = next.x ?? base.x;
+    const y2 = next.y ?? base.y;
+    const z2 = next.z ?? base.z;
+    setSelectedValue('rotationQuat', composeEuler(x2, y2, z2));
   };
 
   if (!project) return <div className="panel-body muted">load a character</div>;
@@ -96,7 +95,7 @@ export function Inspector() {
       {ref && bone && (
         <>
           <section className="ins-card">
-            <h3>Position</h3>
+            <h3>Position (delta)</h3>
             {FIELDS.filter((f) => f.channel === 'x' || f.channel === 'y' || f.channel === 'z' || f.channel === 'depthOffset').map(
               (f) => (
                 <label key={f.channel} className="ins-field">
@@ -118,46 +117,46 @@ export function Inspector() {
           </section>
 
           <section className="ins-card">
-            <h3>Rotation</h3>
+            <h3>Rotation (delta)</h3>
             <label className="ins-field">
-              <span>rotation°</span>
+              <span>x°</span>
               <input
                 type="number"
                 step={0.5}
                 data-unkeyed={!angles}
                 placeholder="not keyed"
-                value={angles?.roll ?? ''}
+                value={angles?.x ?? ''}
                 onChange={(e) => {
                   const deg = Number(e.target.value);
-                  if (Number.isFinite(deg)) setAngle({ roll: deg });
+                  if (Number.isFinite(deg)) setAngle({ x: deg });
                 }}
               />
             </label>
             <label className="ins-field">
-              <span>tilt°</span>
+              <span>y° twist</span>
               <input
                 type="number"
                 step={0.5}
                 data-unkeyed={!angles}
                 placeholder="not keyed"
-                value={angles?.tilt ?? ''}
+                value={angles?.y ?? ''}
                 onChange={(e) => {
                   const deg = Number(e.target.value);
-                  if (Number.isFinite(deg)) setAngle({ tilt: deg });
+                  if (Number.isFinite(deg)) setAngle({ y: deg });
                 }}
               />
             </label>
             <label className="ins-field">
-              <span>spin°</span>
+              <span>z°</span>
               <input
                 type="number"
                 step={0.5}
                 data-unkeyed={!angles}
                 placeholder="not keyed"
-                value={angles?.spin ?? ''}
+                value={angles?.z ?? ''}
                 onChange={(e) => {
                   const deg = Number(e.target.value);
-                  if (Number.isFinite(deg)) setAngle({ spin: deg });
+                  if (Number.isFinite(deg)) setAngle({ z: deg });
                 }}
               />
             </label>

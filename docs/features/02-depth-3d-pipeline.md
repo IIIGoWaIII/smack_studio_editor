@@ -42,10 +42,16 @@ the keys below. Per configuration also `boneCenterOfRotationFractionXs/Ys` and i
 **Two independent channels [OBSERVED].** `tools/depth-channel-fit.ts` over Ari's 7,668 pairs:
 `slope=0.000058, intercept=0.001636, r=0.0215, maxErr=0.9668`; z −0.7443..0.9677, depthOffset
 −207.854..203.400. Character usage diverges too: Granite authors `z` on 14,208 transforms but
-`depthOffset` on 609; Fintail 2,136 vs 957. **[INFERRED]** `z` moves the bone (and every layer
-bound to it) along the view axis in rig space, while `depthOffset` biases the layer's own depth
-slice inside its depth field — corroborated by two drag modes and the bulk helpers
-`ApplyDefaultDepthOffsetsToAnimationRig`, `ConvertPositionToDepthOffsetForAnimationTriggered`.
+`depthOffset` on 609; Fintail 2,136 vs 957. **[OBSERVED, shipped UI text]** `z` moves the bone (and
+every layer bound to it) along the view axis in rig space; `depthOffset` is a draw-order bias and
+does not move anything. The in-app tooltip reads: "depth offset mode positions the sprite in front of
+or behind other sprites on the z axis. this setting only changes the ordering in which sprites are
+drawn, and doesn't change the actual position of the bone. this is useful if your character has
+certain body parts that always need to be rendered in front of or behind other sprites, regardless of
+the bone's rotation." That is also why `depthOffset`'s magnitude could never be fitted from the data:
+an ordering key has no physical scale. Corroborated by two drag modes (`BONEDRAG_ZPosition`,
+`BONEDRAG_DepthOffset`) and the bulk helpers `ApplyDefaultDepthOffsetsToAnimationRig`,
+`ConvertPositionToDepthOffsetForAnimationTriggered`.
 
 **z is sparse, depthOffset is not [OBSERVED]** (`tools/depth-magnitude.ts`,
 `tools/depth-keyframe-stats.ts`): `z` is exactly 0 in 21.5%, below 1e-6 float dust in another
@@ -512,17 +518,26 @@ slider defaults to 0 (the shipped captures show no visible puff) and reaches 2 f
 shells depth-test and depth-write like a real mesh.
 
 The cards stay in the world (fixed planes); `?bb=yaw|full` switches to billboarding for a flat
-look. The depth spread is attenuated by the `depth` slider, default 0.4, because at the full authored
-spread the head slides off the neck at a wide yaw. A card's plane follows the root bone's bind -> pose
-delta (`quat3d`), so spinning or tilting the hips carries the art with the skeleton, and each layer
-shows the front or back surface according to which way its card faces. Per-joint out-of-plane rotation
-is still projected to in-plane, because joints carry large out-of-plane values that would turn their
-art edge-on (Ari's left leg: 93 degrees).
+look. Only bone `z` moves a card along the view axis: the shipped in-app tooltip says `depthOffset`
+"only changes the ordering in which sprites are drawn, and doesn't change the actual position of the
+bone ... regardless of the bone's rotation", so the head's -96.30 no longer slides it off the neck at
+a wide yaw. `depthOffset` is carried separately and used only to order draws
+(`compareLayerDrawOrder`: bias first, bone z as the tie-break; `tools/depth-sign-order.ts` scores
+this at 37.0% stack inversions against 39.8% for the old additive key). A card's plane follows the
+root bone's bind -> pose delta (`quat3d`), so spinning or tilting the hips carries the art with the
+skeleton, and each layer shows the front or back surface according to which way its card faces.
+Per-joint out-of-plane rotation is still projected to in-plane, because joints carry large
+out-of-plane values that would turn their art edge-on (Ari's left leg: 93 degrees).
 
-Layers are painted back to front from the document's sort key (`bone z + depthOffset`), not
-from the hardware depth buffer: `orderSpriteLayers` paints them in the authored stack order, which
-is what keeps a head puff from punching through the hair in front of it, and what makes 2.5D and 3D
-read as the same picture as 2D.
+The whole stack is normalised to 0.8 rig units, but the reference is the animation's widest frame,
+not the current frame. Per-frame normalisation made the body accordion: Ari `Down strong` authors
+0.98..4.63 rig units across its frames, so every frame was rescaled by up to 4.7x relative to its
+neighbour (`tools/depth-spread-probe.ts`). `tools/check-depth-scale.mjs` pins the constant scale.
+
+Layers are painted back to front in the authored stack order (`orderSpriteLayers`), not from the
+hardware depth buffer: that keeps a head puff from punching through the hair in front of it, and makes
+2.5D and 3D read as the same picture as 2D. `?sort=depth|depthneg` swaps in the draw-order key and
+`?depthtest=1` turns the buffer on, both for measurement only.
 
 The 2D mode is untouched: flat quads, one 256x256 target, nearest upscale, 1 px dynamic
 outline. 2.5D and 3D draw the shells straight into the scene.

@@ -6,6 +6,9 @@ import type {
   RigKeyContent,
   RigKeyValue,
 } from './format';
+import { bindForBone, deltaToLocalPose, snapshotToDelta, toUEQuat } from './rig';
+
+const IDENTITY_QUAT = { x: 0, y: 0, z: 0, w: 1 };
 
 export type Channel =
   | 'x'
@@ -296,12 +299,19 @@ export function evaluateQuat(keys: QuatKey[], frame: number, fallback: { x: numb
     return t;
   };
 
+  // The rig dict can also hold entries for other timelines (Ari and Katsuro `Jump 2` frame 0 file
+  // a PlayerHitbox pose before the AnimationRig one). Those are not bone poses for this animation:
+  // keeping them created a rig track whose values belong to a hitbox and made the editor edit it.
+  const primaryRigId = rigTimelines[0]?.timelineId;
+
   for (let i = 0; i < n; i++) {
     const frame = keys[i];
     if (frame === undefined) continue;
     const value = values[i];
     if (!value) continue;
-    const timelineId = timelineIds[i] ?? rigTimelines[0]?.timelineId ?? 0;
+    const entryTimelineId = timelineIds[i];
+    if (entryTimelineId !== undefined && primaryRigId !== undefined && entryTimelineId !== primaryRigId) continue;
+    const timelineId = entryTimelineId ?? primaryRigId ?? 0;
     const track = resolveRigTrack(timelineId);
     const marker: RigFrameMarker = {
       frame,
@@ -312,30 +322,57 @@ export function evaluateQuat(keys: QuatKey[], frame: number, fallback: { x: numb
       tweenDisabled: !!value.tweenDisabled,
       layerFrameDatas: clone(value.contentList?.[0]?.layerFrameDatas ?? []),
     };
-    // keep first marker per frame or replace? keep last to match reader last-wins
+    // The first entry at a frame wins, matching sampleRig's playback rule. A later duplicate is
+    // either a stale timeline entry or the pair that the game's bakes rank worse (Katsuro Walk@99).
+    // The marker's layer state follows the same entry.
     const existingMarker = track.frames.find((m) => m.frame === frame);
-    if (existingMarker) {
-      Object.assign(existingMarker, marker);
-    } else {
-      track.frames.push(marker);
-    }
+    if (!existingMarker) track.frames.push(marker);
     const content = value.contentList?.[0];
-    if (!content) continue;
+    if (!content) {
+      // An empty content list is a hold boundary: the game keeps the previous pose through this
+      // frame. Copy the last channel value into a key here so the exported snapshot holds instead
+      // of interpolating from the previous key straight to the next one (Katsuro Crouch@58).
+      const holdEasing: Easing = { kind: 'hold' };
+      for (const rigBone of rig?.bones ?? []) {
+        const bone = ensureBoneTrack(track, rigBone.boneIndex);
+        const lastScalar = (arr: ScalarKey[], fallback: number): number => {
+          let value = fallback;
+          for (const k of arr) if (k.frame < frame) value = k.value;
+          return value;
+        };
+        const setHold = (ch: Exclude<Channel, 'rotationQuat'>, fallback: number) => {
+          const arr = getScalarArray(bone, ch);
+          if (!findScalar(arr, frame)) arr.push({ frame, value: lastScalar(arr, fallback), easing: holdEasing });
+        };
+        setHold('x', 0); setHold('y', 0); setHold('z', 0);
+        setHold('scaleX', 1); setHold('scaleY', 1); setHold('scaleZ', 1);
+        setHold('depthOffset', 0);
+        if (!findQuat(bone.rotationQuat, frame)) {
+          let quat = { ...IDENTITY_QUAT };
+          for (const k of bone.rotationQuat) if (k.frame < frame) quat = k.value;
+          bone.rotationQuat.push({ frame, value: { ...quat }, easing: holdEasing });
+        }
+      }
+      continue;
+    }
     for (const bt of content.boneTransformList ?? []) {
       const bone = ensureBoneTrack(track, bt.boneIndex);
       const easing: Easing = value.tweenDisabled ? { kind: 'hold' } : defaultEasing();
+      // The document stores pose deltas from the bind pose, in the bone's rest frame. The file
+      // snapshots stay absolute parent-local transforms, so the conversion happens exactly here and
+      // is inverted in mergeToSnapshots. See docs/handoff/bone-transform-logic.html.
+      const delta = snapshotToDelta(bindForBone(rig, bt.boneIndex), bt);
       const setScalar = (ch: Exclude<Channel, 'rotationQuat'>, val: number) => {
         const arr = getScalarArray(bone, ch);
-        const ex = findScalar(arr, frame);
-        if (ex) { ex.value = val; ex.easing = easing; } else arr.push({ frame, value: val, easing });
+        if (!findScalar(arr, frame)) arr.push({ frame, value: val, easing });
       };
-      setScalar('x', bt.x); setScalar('y', bt.y); setScalar('z', bt.z);
-      setScalar('scaleX', bt.scaleX); setScalar('scaleY', bt.scaleY); setScalar('scaleZ', bt.scaleZ);
-      setScalar('depthOffset', bt.depthOffset);
-      const q = bt.rotationQuat;
-      const exq = findQuat(bone.rotationQuat, frame);
-      if (exq) { exq.value = { x: q.x, y: q.y, z: q.z, w: q.w }; exq.easing = easing; }
-      else bone.rotationQuat.push({ frame, value: { x: q.x, y: q.y, z: q.z, w: q.w }, easing });
+      setScalar('x', delta.x); setScalar('y', delta.y); setScalar('z', delta.z);
+      setScalar('scaleX', delta.scaleX); setScalar('scaleY', delta.scaleY); setScalar('scaleZ', delta.scaleZ);
+      setScalar('depthOffset', delta.depthOffset);
+      const q = delta.quat;
+      if (!findQuat(bone.rotationQuat, frame)) {
+        bone.rotationQuat.push({ frame, value: { x: q.x, y: q.y, z: q.z, w: q.w }, easing });
+      }
     }
   }
   for (const t of rigTrackById.values()) {
@@ -702,20 +739,6 @@ function fullTransform(bone: { boneIndex: number; parentIndex: number }, pose: {
   };
 }
 
-function defaultPoseFromBind(bind: BoneTransform | undefined, bone: { boneIndex: number; parentIndex: number }): BoneTransform {
-  if (bind) return clone(bind);
-  return {
-    boneIndex: bone.boneIndex,
-    x: 0, y: 0, z: 0,
-    rotation: 0, tilt: 0, spin: 0,
-    rotationQuat: { x: 0, y: 0, z: 0, w: 1 },
-    scaleX: 1, scaleY: 1, scaleZ: 1,
-    applyScaleToChildren: true,
-    depthOffset: 0,
-    parentBoneIndex: bone.parentIndex,
-  };
-}
-
 function collectRigFrames(track: RigTimelineTrack): number[] {
   const s = new Set<number>();
   for (const m of track.frames) s.add(m.frame);
@@ -752,7 +775,7 @@ function pruneScalarKeys(keys: ScalarKey[]): ScalarKey[] {
     const b = sorted[i]!;
     const c = sorted[i + 1]!;
     const span = c.frame - a.frame;
-    if (span > 0 && isLinearEasing(a.easing) && isLinearEasing(b.easing)) {
+    if (span > 0 && isLinearEasing(b.easing) && isLinearEasing(c.easing)) {
       const t = (b.frame - a.frame) / span;
       const interp = a.value + (c.value - a.value) * t;
       if (Math.abs(interp - b.value) <= 1e-5) continue;
@@ -770,22 +793,43 @@ function pruneScalarKeys(keys: ScalarKey[]): ScalarKey[] {
   return out;
 }
 
-/** Drop quaternion keys that repeat the previous key: the interpolation between identical
- *  quaternions is constant, so the key is redundant. */
+/**
+ * Drop quaternion keys that the linear interpolation of their neighbours already reproduces.
+ *
+ * A repeated value is only redundant when the curve also holds through that frame. Dropping a key
+ * that merely repeats its predecessor makes the next segment start easing early, which moves poses
+ * between the two keys (Ari Idle@75 is the measured case: the hip quat repeats 72, and dropping 75
+ * made the exported frame 49 degrees off).
+ */
 function pruneQuatKeys(keys: QuatKey[]): QuatKey[] {
   if (keys.length < 2) return keys;
   const sorted = [...keys].sort((a, b) => a.frame - b.frame);
+  if (sorted.length < 3) {
+    if (isLinearEasing(sorted[0]!.easing) && quatEq(sorted[0]!.value, sorted[1]!.value, 1e-6)) {
+      return [sorted[0]!];
+    }
+    return sorted;
+  }
   const out: QuatKey[] = [sorted[0]!];
-  for (let i = 1; i < sorted.length; i++) {
-    const prev = out[out.length - 1]!;
-    const k = sorted[i]!;
-    const same =
-      Math.abs(k.value.x - prev.value.x) <= 1e-6 &&
-      Math.abs(k.value.y - prev.value.y) <= 1e-6 &&
-      Math.abs(k.value.z - prev.value.z) <= 1e-6 &&
-      Math.abs(k.value.w - prev.value.w) <= 1e-6;
-    if (same) continue;
-    out.push(k);
+  for (let i = 1; i < sorted.length - 1; i++) {
+    const a = out[out.length - 1]!;
+    const b = sorted[i]!;
+    const c = sorted[i + 1]!;
+    const span = c.frame - a.frame;
+    if (span > 0 && isLinearEasing(b.easing) && isLinearEasing(c.easing)) {
+      const t = (b.frame - a.frame) / span;
+      const interp = slerpQuat(a.value, c.value, t);
+      if (quatEq(interp, b.value, 1e-6)) continue;
+    }
+    out.push(b);
+  }
+  out.push(sorted[sorted.length - 1]!);
+  // A trailing key equal to its predecessor is redundant: sampling clamps to the last key.
+  while (out.length >= 2) {
+    const last = out[out.length - 1]!;
+    const prev = out[out.length - 2]!;
+    if (isLinearEasing(prev.easing) && quatEq(last.value, prev.value, 1e-6)) out.pop();
+    else break;
   }
   return out;
 }
@@ -880,50 +924,30 @@ export function mergeToSnapshots(doc: AnimationDoc, anim: Animation, project: Ch
     const keys: number[] = [];
     const timelineIds: number[] = [];
     const values: RigKeyValue[] = [];
-    let prevSig: string | null = null;
     for (const frame of frames) {
       if (frame < 0 || frame >= doc.numFrames) continue;
       const marker = markerFor(rigTrack, frame);
       const boneTransformList: BoneTransform[] = [];
       for (const bone of rig.bones) {
-        const bind = rig.bindTransformList.find((t) => t.boneIndex === bone.boneIndex);
-        const fallback = defaultPoseFromBind(bind, bone);
+        const bind = bindForBone(rig, bone.boneIndex);
         const bt = pruned.bones.find((b) => b.boneIndex === bone.boneIndex);
-        const pose = {
-          x: bt ? evaluateScalar(bt.x, frame, fallback.x) : fallback.x,
-          y: bt ? evaluateScalar(bt.y, frame, fallback.y) : fallback.y,
-          z: bt ? evaluateScalar(bt.z, frame, fallback.z) : fallback.z,
-          rotationQuat: bt ? evaluateQuat(bt.rotationQuat, frame, fallback.rotationQuat) : { ...fallback.rotationQuat },
-          scaleX: bt ? evaluateScalar(bt.scaleX, frame, fallback.scaleX) : fallback.scaleX,
-          scaleY: bt ? evaluateScalar(bt.scaleY, frame, fallback.scaleY) : fallback.scaleY,
-          scaleZ: bt ? evaluateScalar(bt.scaleZ, frame, fallback.scaleZ) : fallback.scaleZ,
-          depthOffset: bt ? evaluateScalar(bt.depthOffset, frame, fallback.depthOffset) : fallback.depthOffset,
+        // Unkeyed delta channels are the rest pose: zero offset, identity rotation, unit scale.
+        const delta = {
+          x: bt ? evaluateScalar(bt.x, frame, 0) : 0,
+          y: bt ? evaluateScalar(bt.y, frame, 0) : 0,
+          z: bt ? evaluateScalar(bt.z, frame, 0) : 0,
+          quat: bt ? evaluateQuat(bt.rotationQuat, frame, { ...IDENTITY_QUAT }) : { ...IDENTITY_QUAT },
+          scaleX: bt ? evaluateScalar(bt.scaleX, frame, 1) : 1,
+          scaleY: bt ? evaluateScalar(bt.scaleY, frame, 1) : 1,
+          scaleZ: bt ? evaluateScalar(bt.scaleZ, frame, 1) : 1,
+          depthOffset: bt ? evaluateScalar(bt.depthOffset, frame, 0) : 0,
         };
-        boneTransformList.push(fullTransform(bone, pose));
+        const local = deltaToLocalPose(bind, delta);
+        // `deltaToLocalPose` returns a render-space quaternion; the file stores UE axes.
+        boneTransformList.push(
+          fullTransform(bone, { ...local, rotationQuat: toUEQuat(local.quat) }),
+        );
       }
-
-      // collapse: skip if every merged value equals previous frame within eps and marker same
-      const sigObj = {
-        b: boneTransformList.map((t) => [t.x, t.y, t.z, t.rotationQuat.x, t.rotationQuat.y, t.rotationQuat.z, t.rotationQuat.w, t.scaleX, t.scaleY, t.scaleZ, t.depthOffset, t.boneIndex]),
-        o: [marker?.overrideCanvasScale ?? 0, marker?.overrideCanvasOffsetX ?? 0, marker?.overrideCanvasOffsetY ?? 0, marker?.overrideCanvasOffsetZ ?? 0, marker?.tweenDisabled ? 1 : 0],
-      };
-      const sig = JSON.stringify(sigObj);
-      if (prevSig !== null && sig === prevSig) {
-        // collapsed (unchanged duplicate)
-        continue;
-      }
-      // Also check with eps against previous emitted? sig uses exact JSON; use eps compare
-      if (prevSig !== null && values.length > 0) {
-        const prev = values[values.length - 1]!.contentList[0]!;
-        const same = prev.boneTransformList.length === boneTransformList.length && prev.boneTransformList.every((p, idx) => poseEq(p, boneTransformList[idx]!)) &&
-          (values[values.length - 1]!.overrideCanvasScale ?? 0) === (marker?.overrideCanvasScale ?? 0) &&
-          (values[values.length - 1]!.overrideCanvasOffsetX ?? 0) === (marker?.overrideCanvasOffsetX ?? 0) &&
-          (values[values.length - 1]!.overrideCanvasOffsetY ?? 0) === (marker?.overrideCanvasOffsetY ?? 0) &&
-          (values[values.length - 1]!.overrideCanvasOffsetZ ?? 0) === (marker?.overrideCanvasOffsetZ ?? 0) &&
-          !!values[values.length - 1]!.tweenDisabled === !!marker?.tweenDisabled;
-        if (same) continue;
-      }
-      prevSig = sig;
 
       const content: RigKeyContent = {
         animationRigUniqueId: rigTrack.animationRigUniqueId || rig.uniqueId,
@@ -941,6 +965,30 @@ export function mergeToSnapshots(doc: AnimationDoc, anim: Animation, project: Ch
       keys.push(frame);
       timelineIds.push(rigTrack.timelineId);
       values.push(value);
+    }
+    // Only a *trailing* repeat is safe to drop: sampling clamps to the last key. An interior repeat
+    // is a hold punctured by the next key, and collapsing it would start the next tween earlier
+    // (Ari Idle@75: the pose repeats 72, the next key is 80, so 75 must stay).
+    const canvasEq = (a: RigKeyValue, b: RigKeyValue): boolean =>
+      (a.overrideCanvasScale ?? 0) === (b.overrideCanvasScale ?? 0) &&
+      (a.overrideCanvasOffsetX ?? 0) === (b.overrideCanvasOffsetX ?? 0) &&
+      (a.overrideCanvasOffsetY ?? 0) === (b.overrideCanvasOffsetY ?? 0) &&
+      (a.overrideCanvasOffsetZ ?? 0) === (b.overrideCanvasOffsetZ ?? 0) &&
+      !!a.tweenDisabled === !!b.tweenDisabled;
+    while (keys.length >= 2) {
+      const last = values[values.length - 1]!;
+      const prev = values[values.length - 2]!;
+      const lastBones = last.contentList[0]?.boneTransformList ?? [];
+      const prevBones = prev.contentList[0]?.boneTransformList ?? [];
+      const sameBones =
+        lastBones.length === prevBones.length && lastBones.every((b, i) => poseEq(prevBones[i]!, b));
+      const sameLayers =
+        JSON.stringify(last.contentList[0]?.layerFrameDatas ?? []) ===
+        JSON.stringify(prev.contentList[0]?.layerFrameDatas ?? []);
+      if (!sameBones || !sameLayers || !canvasEq(last, prev)) break;
+      keys.pop();
+      timelineIds.pop();
+      values.pop();
     }
     out.animationRigKeyframesDict_keys = keys;
     out.animationRigKeyframesDict_timelineIds = timelineIds;

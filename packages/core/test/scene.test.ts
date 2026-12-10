@@ -3,7 +3,6 @@ import { PNG } from 'pngjs';
 import { describe, expect, it } from 'vitest';
 import { buildFrameDraw } from '../src/scene';
 import { parseTextureIndexBinary, toTopLeftOrigin } from '../src/textureIndex';
-import { DEPTH_UNITS_PER_PX } from '../src/depth';
 import type { CharacterProject } from '../src/format';
 
 const DIR = 'Ari-character_ref';
@@ -61,8 +60,11 @@ describe('scene renderer', () => {
       const boneY = sprite.centerY + pivotCellY;
       const errPx = Math.hypot((boneX - bone.world.x) / unitsPerPx, (boneY - bone.world.y) / unitsPerPx);
       errors.push(errPx);
-      // also check depth key uses DEPTH_UNITS_PER_PX
-      expect(sprite.depth).toBeCloseTo(bone.world.z + bone.depthOffset * DEPTH_UNITS_PER_PX, 6);
+      // Depth model: the card sits at bone z, and depthOffset is carried as a draw-order bias only.
+      // The shipped in-app tooltip says it "only changes the ordering in which sprites are drawn,
+      // and doesn't change the actual position of the bone".
+      expect(sprite.spatialDepth).toBeCloseTo(bone.world.z, 6);
+      expect(sprite.depthBias).toBeCloseTo(bone.depthOffset, 6);
     }
     expect(errors.length).toBeGreaterThan(0);
     const mean = errors.reduce((a, b) => a + b, 0) / errors.length;

@@ -1,0 +1,652 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Handoff: bone model, FK and G/R/S transforms</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { background: #000; color: #f2f2f2; }
+  body {
+    margin: 0;
+    font: 15px/1.55 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  main { max-width: 82rem; margin: 0 auto; padding: 2.5rem 1.25rem 7rem; }
+  header.doc { border-bottom: 1px solid #2a2a2a; padding-bottom: 1.25rem; margin-bottom: 1.5rem; }
+  h1 { font-size: 1.7rem; line-height: 1.2; margin: 0 0 .6rem; letter-spacing: -.01em; }
+  h2 { font-size: 1.22rem; margin: 2.6rem 0 .8rem; padding-top: 1.2rem; border-top: 1px solid #232323; }
+  h3 { font-size: 1rem; margin: 1.6rem 0 .5rem; color: #fff; }
+  p { margin: .6rem 0; max-width: 78ch; }
+  ul, ol { margin: .5rem 0 .9rem; padding-left: 1.3rem; max-width: 82ch; }
+  li { margin: .28rem 0; }
+  a { color: #ffcc57; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  code, pre, kbd, samp { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+  code { font-size: .86em; background: #101010; border: 1px solid #232323; border-radius: 3px; padding: .08em .32em; color: #f0e6c8; }
+  pre {
+    background: #0b0b0b; border: 1px solid #242424; border-radius: 4px;
+    padding: .85rem 1rem; overflow-x: auto; font-size: .84rem; line-height: 1.5; margin: .7rem 0 1rem;
+  }
+  pre code { background: none; border: 0; padding: 0; color: #e8e8e8; }
+  kbd {
+    font-size: .78em; border: 1px solid #3a3a3a; border-bottom-width: 2px;
+    border-radius: 4px; padding: .05em .4em; background: #141414; color: #fff; white-space: nowrap;
+  }
+  .meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: .35rem 1.5rem; font-size: .86rem; color: #a5a5a5; }
+  .meta b { color: #d8d8d8; font-weight: 600; }
+  .lede { color: #cfcfcf; font-size: 1rem; max-width: 88ch; }
+  .toc { background: #080808; border: 1px solid #242424; border-radius: 5px; padding: .9rem 1.1rem; margin: 1.4rem 0 0; }
+  .toc h2 { border: 0; margin: 0 0 .4rem; padding: 0; font-size: .82rem; text-transform: uppercase; letter-spacing: .08em; color: #9a9a9a; }
+  .toc ol { columns: 2; column-gap: 2rem; margin: 0; padding-left: 1.2rem; font-size: .9rem; }
+  @media (max-width: 720px) { .toc ol { columns: 1; } }
+  .wrap { overflow-x: auto; margin: .7rem 0 1.1rem; border: 1px solid #242424; border-radius: 4px; }
+  table { width: 100%; border-collapse: collapse; font-size: .88rem; min-width: 40rem; }
+  th, td { text-align: left; vertical-align: top; padding: .45rem .65rem; border-bottom: 1px solid #1e1e1e; }
+  th { background: #111; color: #dcdcdc; font-weight: 600; white-space: nowrap; }
+  tr:last-child td { border-bottom: 0; }
+  td code { white-space: nowrap; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .note, .warn, .ok {
+    border-left: 3px solid #ffcc57; background: #0e0c06; padding: .7rem .9rem; margin: .9rem 0;
+    border-radius: 0 4px 4px 0; font-size: .94rem;
+  }
+  .warn { border-left-color: #ff7a5c; background: #120b09; }
+  .ok { border-left-color: #7fd18a; background: #0a120c; }
+  .note b, .warn b, .ok b { color: #fff; }
+  .muted { color: #9a9a9a; }
+  .tag {
+    display: inline-block; font-size: .7rem; letter-spacing: .04em; text-transform: uppercase;
+    border: 1px solid #3a3a3a; border-radius: 3px; padding: .05em .4em; color: #bdbdbd; margin-right: .35rem;
+  }
+  .tag.hi { border-color: #7a3a2c; color: #ff9d85; }
+  .tag.med { border-color: #6b5a22; color: #ffd670; }
+  .tag.lo { border-color: #2f4a34; color: #9ad6a3; }
+  .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr)); gap: 0 1.6rem; }
+  figure { margin: 1rem 0 1.4rem; }
+  figure svg { width: 100%; height: auto; display: block; background: #060606; border: 1px solid #222; border-radius: 4px; }
+  figcaption { color: #9a9a9a; font-size: .82rem; margin-top: .4rem; }
+  hr { border: 0; border-top: 1px solid #232323; margin: 2rem 0; }
+  .kv { font-size: .88rem; }
+  .kv td:first-child { white-space: nowrap; color: #bdbdbd; }
+</style>
+</head>
+<body>
+<main>
+
+<header class="doc">
+  <h1>Handoff: bone model, forward kinematics and G/R/S transforms</h1>
+  <div class="meta">
+    <span><b>Repo</b> smack_studio_editor</span>
+    <span><b>Audience</b> implementing agent</span>
+    <span><b>Date</b> 2026-12-10</span>
+    <span><b>Baseline</b> HEAD 7b8e69c, dirty working tree (depth work in progress)</span>
+    <span><b>Scope</b> packages/core, packages/app, rig and transform path</span>
+    <span><b>Status</b> describes current behaviour, including known defects</span>
+  </div>
+</header>
+
+<div class="warn">
+  <b>Superseded for editor behaviour.</b> This page documents the transform model before the rest-delta
+  and Blender G/R/S work. The current model (rest deltas, render-space quaternions, ray-plane G,
+  screen-pivot R, radial S, true bone Z) is recorded in <code>docs/research/IMPLEMENTED.md</code>
+  under "Editor bone model: rest deltas and Blender G/R/S".
+</div>
+
+<div class="warn">
+<b>Superseded:</b> this page records the behaviour before the Blender-style transform controller
+landed. The current implementation is summarised in <code>docs/research/IMPLEMENTED.md</code> and
+specified in <code>blender-bone-spec.html</code>.
+</div>
+
+<div class="warn">
+  <b>Status: superseded for the transform controller.</b> This page records the transform behaviour
+  before the rest-delta and Blender G/R/S rebuild. The current model (render-space document quaternions,
+  rest deltas with a <code>+Y</code> bone axis, ray-plane grab, screen-pivot rotate, radial scale, true
+  bone z) is recorded in <a href="../research/IMPLEMENTED.md">docs/research/IMPLEMENTED.md</a> and the
+  target spec is <a href="blender-bone-spec.html">blender-bone-spec.html</a>.
+</div>
+
+<p class="lede">
+This document is the working reference for how a bone, its animation channels and the G/R/S transform
+modes behave in the rebuilt Smack Studio editor. Read it before changing anything in
+<code>packages/core/src/rig.ts</code>, <code>packages/core/src/scene.ts</code>,
+<code>packages/app/src/App.tsx</code> or <code>packages/app/src/editor/Inspector.tsx</code>.
+Line numbers are from the current working tree and will drift. Symbols are the reliable reference.
+</p>
+
+<nav class="toc" aria-label="Contents">
+  <h2>Contents</h2>
+  <ol>
+    <li><a href="#glossary">Glossary and intent</a></li>
+    <li><a href="#summary">Summary for the implementer</a></li>
+    <li><a href="#source-map">Source-of-truth map</a></li>
+    <li><a href="#model">Bone and channel model</a></li>
+    <li><a href="#fk">Evaluation and forward kinematics</a></li>
+    <li><a href="#binding">How the pose reaches the artwork</a></li>
+    <li><a href="#grab">G: grab (translate)</a></li>
+    <li><a href="#rotate">R: rotate</a></li>
+    <li><a href="#scale">S: scale</a></li>
+    <li><a href="#keys">Keying, undo and export</a></li>
+    <li><a href="#invariants">Invariants worth preserving</a></li>
+    <li><a href="#defects">Known defects and work items</a></li>
+    <li><a href="#verify">Verification recipe</a></li>
+    <li><a href="#open">Open questions</a></li>
+    <li><a href="#repo">Unrelated repo issue</a></li>
+  </ol>
+</nav>
+
+<h2 id="glossary">1. Glossary and intent</h2>
+
+<div class="wrap">
+<table class="kv">
+  <tbody>
+    <tr><td>G</td><td>Grab. Translate the selected bone. Hotkey <kbd>G</kbd>, axis lock with <kbd>X</kbd>, <kbd>Y</kbd>, <kbd>Z</kbd>.</td></tr>
+    <tr><td>R</td><td>Rotate. Hotkey <kbd>R</kbd>, optional world-axis lock.</td></tr>
+    <tr><td>S</td><td>Scale. Hotkey <kbd>S</kbd>, optional per-channel axis lock.</td></tr>
+    <tr><td style="white-space:nowrap">G xyz / R xyz / S xyz</td><td>Shorthand for the mode plus its axis constraint, for example <code>G X</code>, <code>R Y</code>, <code>S Z</code>.</td></tr>
+    <tr><td>Bind pose</td><td>The pose the artwork was drawn in. <code>bindTransformList</code>. Used as the pivot reference and the fallback for unkeyed channels.</td></tr>
+    <tr><td>Pose</td><td>One keyframe's per-bone values. In the game this is a full-rig snapshot; in our document it becomes per-bone, per-channel keys.</td></tr>
+    <tr><td>Rig unit</td><td>Character-space unit. The 256 px cell spans 26 units, so 1 unit = 9.8462 cell px and 1 cell px = 0.1015625 units.</td></tr>
+    <tr><td>UE axes</td><td>The game's stored rotation frame: Y is in-plane, X is tilt, Z is spin. File quaternions are in this frame.</td></tr>
+    <tr><td>Render axes</td><td>The editor's evaluation frame: X right, Y up, Z toward the viewer. <code>toRenderQuat</code> maps UE to this.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<p>
+Product goal for context: a rebuilt editor for Smack Studio characters that supports keyframes per bone,
+movable keys, curves and a larger canvas, then bakes back into the game's format. Bone behaviour is
+therefore not free-form: every choice here is constrained by what the shipped <code>character.txt</code>
+data and the game's own bakes do. The evidence base lives in
+<code>docs/features/03-rig-authoring.md</code>, <code>docs/08-viewport-look.md</code> and
+<code>docs/research/IMPLEMENTED.md</code>. Do not change a convention without measuring against those.
+</p>
+
+<h2 id="summary">2. Summary for the implementer</h2>
+
+<ul>
+  <li>A bone stores a <b>parent-local</b> offset, a local quaternion, per-axis scale and a draw-order bias. It never stores a world transform.</li>
+  <li>Every frame rebuilds the skeleton topologically by <code>parentIndex</code>. Parent rotation rotates the child's local offset; parent translation carries the child. Scale does not propagate.</li>
+  <li>Each layer is bound to exactly one bone and anchors at that bone's bind position. Its quad is placed at the posed bone position, rotated by the pose-minus-bind delta, and scaled by the bone's XY scale.</li>
+  <li><kbd>G</kbd> writes <code>x</code> and <code>y</code> at 0.02 rig units per screen pixel, with screen Y inverted. <code>world</code> space rotates the delta by the inverse parent world quaternion.</li>
+  <li><kbd>G Z</kbd> does <b>not</b> move the bone. It writes <code>depthOffset</code> at 2 units per screen pixel. True bone <code>z</code> is only editable in the inspector.</li>
+  <li><kbd>R</kbd> without an axis is a local in-plane roll. With an axis it rotates about a world axis, then converts back into parent space. Rate is 0.6 degrees per screen pixel.</li>
+  <li><kbd>S</kbd> multiplies <code>scaleX</code> and <code>scaleY</code> together by default, one axis when locked. Rate is 0.6 percent per screen pixel with a floor of 0.05. <code>scaleZ</code> is stored but currently unused by every renderer.</li>
+  <li>Every live drag auto-keys exactly the channels it writes, at the selected frame. One gesture is one undo entry. Esc or right-click restores the pre-gesture snapshot.</li>
+  <li>Bone <code>z</code> is the only term that moves a layer along the view axis. <code>depthOffset</code> is a draw-order bias, and in the current default sort mode it is effectively inert.</li>
+  <li>Known defects are listed in <a href="#defects">section 12</a>. The most consequential is the inspector's rotation readout using render-space decomposition on UE-space quaternions.</li>
+</ul>
+
+<h2 id="source-map">3. Source-of-truth map</h2>
+
+<div class="wrap">
+<table>
+  <thead><tr><th>File</th><th>Symbol</th><th>Role</th></tr></thead>
+  <tbody>
+    <tr><td><code>packages/core/src/rig.ts</code></td><td><code>toRenderQuat</code> (line 22)</td><td>UE to render axis remap: <code>(x, z, -y)</code>, then normalize.</td></tr>
+    <tr><td><code>packages/core/src/rig.ts</code></td><td><code>transformToPose</code> (236)</td><td>File <code>BoneTransform</code> to <code>BonePose</code>; converts the quaternion and copies scale and depth bias.</td></tr>
+    <tr><td><code>packages/core/src/rig.ts</code></td><td><code>sampleRig</code> (273)</td><td>Picks the keyframe pair, tweens scalars and slerps quaternions. Also resolves the timeline id filter.</td></tr>
+    <tr><td><code>packages/core/src/rig.ts</code></td><td><code>computeSkeleton</code> (375)</td><td>Topological FK walk. World position and world quaternion per bone.</td></tr>
+    <tr><td><code>packages/core/src/rig.ts</code></td><td><code>nearestConfigIndex</code> (167)</td><td>Chooses the drawing variant from the posed bone orientation. 1 degree tie margin.</td></tr>
+    <tr><td><code>packages/core/src/rig.ts</code></td><td><code>composeUE</code> / <code>decomposeUE</code> (460 / 469)</td><td>Editor tilt/roll/spin helpers around the single stored quaternion.</td></tr>
+    <tr><td><code>packages/core/src/scene.ts</code></td><td><code>buildFrameDraw</code> (214)</td><td>Bind and pose skeletons, layer resolution, sprite placement, depth and sort order.</td></tr>
+    <tr><td><code>packages/core/src/depth.ts</code></td><td><code>layerDepth</code> / <code>compareLayerDrawOrder</code> (40 / 59)</td><td>Splits spatial depth (<code>bone z</code>) from draw-order bias (<code>depthOffset</code>).</td></tr>
+    <tr><td><code>packages/core/src/document.ts</code></td><td><code>evaluateScalar</code> / <code>evaluateQuat</code> (173 / 240)</td><td>Per-channel interpolation with fallback to bind.</td></tr>
+    <tr><td><code>packages/core/src/document.ts</code></td><td><code>setChannelValue</code> (467)</td><td>Auto-key entry point. Delegates to <code>insertKey</code>, so a write always creates or overwrites a key.</td></tr>
+    <tr><td><code>packages/core/src/document.ts</code></td><td><code>mergeToSnapshots</code> (853)</td><td>Rebuilds the game's full-rig snapshots from per-channel tracks, then prunes and collapses.</td></tr>
+    <tr><td><code>packages/app/src/App.tsx</code></td><td><code>Transform</code>, <code>startTransform</code>, <code>applyTransform</code> (25, 188, 290)</td><td>G/R/S gesture state machine and all drag math.</td></tr>
+    <tr><td><code>packages/app/src/editor/store.ts</code></td><td><code>RIG_CHANNELS</code>, <code>setValueLive</code>, <code>cancelEdit</code> (23, 237, 245)</td><td>Channel list, live auto-key write, snapshot restore.</td></tr>
+    <tr><td><code>packages/app/src/editor/Inspector.tsx</code></td><td><code>angles</code>, <code>setAngle</code> (60, 68)</td><td>Numeric position, rotation and scale fields. See the defect in section 12.</td></tr>
+    <tr><td><code>packages/app/src/viewport/bones.ts</code></td><td><code>boneTip</code> (18)</td><td>Blade gizmo: head at world position, tail at <code>world + R(worldQuat) * (length, 0, 0)</code>. Scale is ignored.</td></tr>
+    <tr><td><code>packages/app/src/viewport/sprites.ts</code></td><td><code>DEPTH_SIGN</code>, mesh placement (51, 725)</td><td>Depth sign and the viewport-space position of each card.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="model">4. Bone and channel model</h2>
+
+<h3>4.1 The rig entry</h3>
+
+<pre><code>bones[i] = {
+  name, color, length,
+  boneIndex,        // stable identity, sparse small ints or 32-bit template ids, never renumbered
+  parentIndex,      // another bone's boneIndex, or -1 for the single root
+  depth,            // front/back value for the bone list, NOT a hierarchy level
+  x, y, rotation, scaleX, scaleY   // stale rest-pose fields, not used by pose evaluation
+}</code></pre>
+
+<ul>
+  <li>Evaluation order must come from <code>parentIndex</code>. Sorting by <code>depth</code> puts children before parents in several template rigs.</li>
+  <li>Exactly one root has <code>parentIndex &lt; 0</code>. Its bind-to-pose quaternion delta becomes the character placement that orients every card in the tilted views.</li>
+  <li>Bone ids have holes on purpose. Deleting a bone retires its id; renumbering would break every snapshot and every config's <code>boneIndices</code>.</li>
+</ul>
+
+<h3>4.2 The animatable channels</h3>
+
+<div class="wrap">
+<table>
+  <thead><tr><th>Channel</th><th>Type</th><th>Space / units</th><th>Effect</th></tr></thead>
+  <tbody>
+    <tr><td><code>x</code>, <code>y</code>, <code>z</code></td><td>scalar</td><td>parent-local, rig units</td><td>Bone origin offset from the parent origin, rotated by the parent's world quaternion.</td></tr>
+    <tr><td><code>rotationQuat</code></td><td>quaternion</td><td>local, stored UE axes</td><td>Local rotation. Converted to render axes on evaluation.</td></tr>
+    <tr><td><code>scaleX</code>, <code>scaleY</code></td><td>scalar</td><td>local</td><td>Size of the layer quads bound to this bone, about the pivot.</td></tr>
+    <tr><td><code>scaleZ</code></td><td>scalar</td><td>local</td><td>Stored, keyed and exported. No renderer consumes it today.</td></tr>
+    <tr><td><code>depthOffset</code></td><td>scalar</td><td>on-disk units</td><td>Draw-order bias only. Never moves geometry.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<p>
+The channel list is <code>RIG_CHANNELS</code> in the editor store. A key is a (bone, channel, frame) triple,
+not a full-rig snapshot. That is the feature the product exists for. The inspector exposes the quaternion
+as three numbers, <code>rotation</code> (roll, in-plane), <code>tilt</code> and <code>spin</code>, and
+recomposes all three on every edit so none is lost.
+</p>
+
+<div class="cols">
+<div>
+<h3>4.3 Why the quaternion, not euler</h3>
+<p>
+The shipped files also carry <code>rotation</code>, <code>tilt</code> and <code>spin</code>, but those
+fields are partly uninitialised memory. Examples measured over the cast: a denormal
+<code>6.47e-43</code> tilt where the quaternion says -90 degrees, and values above 1e5 in tens of
+thousands of transforms. No euler order reproduces the quaternion. Use the quaternion; derive numbers
+for the UI; write the euler fields as zeros on export.
+</p>
+</div>
+<div>
+<h3>4.4 Axis mapping</h3>
+<pre><code>toRenderQuat(ue) = (ue.x, ue.z, -ue.y, ue.w)
+
+render X = screen right      tilt axis
+render Y = screen up         spin / turn axis
+render Z = toward viewer     roll / in-plane axis</code></pre>
+<p class="muted">The sign flip on Y is why positive stored in-plane angles appear as negative render angles.</p>
+</div>
+</div>
+
+<h2 id="fk">5. Evaluation and forward kinematics</h2>
+
+<p>
+<code>computeSkeleton</code> resolves each bone after its parent. It is called twice per frame: once with
+the bind pose, once with the sampled pose. The bind result is the pivot reference; the posed result drives
+everything drawn.
+</p>
+
+<pre><code>resolve(bone):
+  if world.has(bone) or depth guard tripped: return
+  if parent not resolved: resolve(parent)
+
+  parentWorld = parent?.world       ?? (0, 0, 0)
+  parentQuat  = parent?.worldQuat   ?? identity
+  parentTip   = 0                   // opts.parentTip is false everywhere
+
+  local = (pose.x + parentTip, pose.y, pose.z)
+  moved = rotate(parentQuat, local)
+
+  world     = parentWorld + moved
+  worldQuat = normalize(parentQuat * pose.quat)</code></pre>
+
+<div class="note">
+<b>Rules that fall out of this:</b>
+<ul>
+  <li>Translation is rigid and hierarchical. Moving the hip moves the whole body. Moving a hand moves only that hand and its descendants.</li>
+  <li>Rotation is around the bone origin. Children swing because their local offsets are rotated by the parent's new world quaternion. Their own local rotations are unchanged.</li>
+  <li><code>z</code> accumulates through the chain, so rotating a parent about X or Y changes the depth of every descendant.</li>
+  <li>Scale is not part of the chain. Child offsets are never multiplied by the parent's scale. <code>applyScaleToChildren</code> exists in the schema but no consumer reads it.</li>
+  <li>There is no IK, no constraint solver, no squash and stretch. It is pure FK keyframing.</li>
+  <li>Cycles are broken by a visited guard. An unresolved parent silently falls back to identity, which is why evaluation order matters.</li>
+</ul>
+</div>
+
+<figure>
+<svg viewBox="0 0 900 300" role="img" aria-label="Forward kinematics and layer binding diagram">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#ffcc57"></path>
+    </marker>
+    <marker id="arrowGrey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#8a8a8a"></path>
+    </marker>
+  </defs>
+
+  <text x="24" y="30" fill="#d8d8d8" font-size="13" font-family="ui-monospace, monospace">A. FK chain</text>
+  <line x1="60" y1="240" x2="400" y2="240" stroke="#262626"></line>
+  <line x1="60" y1="240" x2="60" y2="70" stroke="#262626"></line>
+
+  <circle cx="150" cy="200" r="5" fill="#ffcc57"></circle>
+  <text x="140" y="222" fill="#9a9a9a" font-size="11" font-family="ui-monospace, monospace">parent</text>
+  <line x1="150" y1="200" x2="250" y2="160" stroke="#8a8a8a" stroke-width="1.5" stroke-dasharray="4 4"></line>
+  <text x="176" y="172" fill="#8a8a8a" font-size="11" font-family="ui-monospace, monospace">local (x,y)</text>
+
+  <circle cx="250" cy="160" r="5" fill="#ffcc57"></circle>
+  <text x="240" y="145" fill="#9a9a9a" font-size="11" font-family="ui-monospace, monospace">child</text>
+  <line x1="150" y1="200" x2="238" y2="166" stroke="#ffcc57" stroke-width="2" marker-end="url(#arrow)"></line>
+  <text x="158" y="238" fill="#ffcc57" font-size="11" font-family="ui-monospace, monospace">R(parentQuat) * local</text>
+
+  <circle cx="320" cy="130" r="5" fill="#ffcc57"></circle>
+  <text x="308" y="115" fill="#9a9a9a" font-size="11" font-family="ui-monospace, monospace">grandchild</text>
+
+  <text x="470" y="30" fill="#d8d8d8" font-size="13" font-family="ui-monospace, monospace">B. Layer binding</text>
+  <rect x="500" y="80" width="300" height="170" fill="#0a0a0a" stroke="#2a2a2a" stroke-dasharray="3 4"></rect>
+  <rect x="560" y="110" width="180" height="110" fill="#151515" stroke="#3a3a3a"></rect>
+  <circle cx="620" cy="180" r="5" fill="#ffcc57"></circle>
+  <text x="590" y="202" fill="#9a9a9a" font-size="11" font-family="ui-monospace, monospace">pivot = bind joint</text>
+  <circle cx="620" cy="180" r="26" fill="none" stroke="#ffcc57" stroke-dasharray="3 3"></circle>
+  <line x1="620" y1="180" x2="668" y2="142" stroke="#8a8a8a" marker-end="url(#arrowGrey)"></line>
+  <text x="644" y="128" fill="#8a8a8a" font-size="11" font-family="ui-monospace, monospace">cell centre - pivot</text>
+  <text x="510" y="270" fill="#9a9a9a" font-size="11" font-family="ui-monospace, monospace">centre = posed bone world + R(delta) * ((cell - pivot) * scale)</text>
+</svg>
+<figcaption>
+Left: a child's local offset is rotated by the parent's world quaternion, then added to the parent's world
+position. Right: the quad is scaled and rotated about the pivot, and the whole assembly is placed at the
+posed bone position.
+</figcaption>
+</figure>
+
+<h2 id="binding">6. How the pose reaches the artwork</h2>
+
+<p>
+For each layer, <code>buildFrameDraw</code> resolves the bone, its config and its texture, then places the
+quad. The relevant block is lines 307 to 391 of <code>scene.ts</code>.
+</p>
+
+<pre><code>delta       = posedWorldQuat * conjugate(bindWorldQuat)
+pivotCell   = albedo bbox min + (fx * w, (1 - fy) * h)     // config fractions, y from the bottom
+pivotRig    = cellPxToRig(pivotCell)
+planarQ     = quatFromDegreesZ(inPlaneDegrees(delta))       // flat composite only
+
+centerOffset = (cellCentre - pivotRig) * (scaleX, scaleY)
+rotated      = rotate(planarQ, centerOffset)
+center       = posedBone.world + rotated
+
+width  = 26 * scaleX * squeezeX
+height = 26 * scaleY * squeezeY</code></pre>
+
+<ul>
+  <li><b>Pivot contract:</b> the config's pivot fraction times the drawn bbox lands on the bone's bind world position. Measured mean error 0.74 px over 376 configs. Keep it intact when editing pivots or the bind pose.</li>
+  <li><b>2D composite:</b> only the in-plane component of the delta is used. Out-of-plane tilt and spin would turn the art edge-on, which the flat bakes do not do.</li>
+  <li><b>2.5D and 3D:</b> the card takes the root placement rotation composed with the layer's own in-plane roll. This is what lets a hip spin turn the whole card set.</li>
+  <li><b><code>LAYERCONFIGROTATION_None</code>:</b> the layer translates with its bone but never rotates. Honouring it measurably improved Ari Walk frame 3.</li>
+  <li><b>Config choice:</b> <code>NearestConfig</code>, which is 98 percent of layer frames, picks the drawing whose authored bind orientation is closest to the posed bone. One degree tie margin prevents expression variants from flipping on float noise. Rotating a bone can therefore change which art is drawn.</li>
+</ul>
+
+<h2 id="grab">7. G: grab (translate)</h2>
+
+<p>
+The gesture is anchored on the first pointer move, so pressing <kbd>G</kbd> never jumps the bone. Only
+horizontal and vertical pointer deltas are used, in screen pixels.
+</p>
+
+<div class="wrap">
+<table>
+  <thead><tr><th>Input</th><th>Channels written</th><th>Expression</th><th>Notes</th></tr></thead>
+  <tbody>
+    <tr><td><kbd>G</kbd></td><td><code>x</code>, <code>y</code></td><td><code>x += dx * 0.02</code><br><code>y -= dy * 0.02</code></td><td>Screen Y is inverted because rig Y points up.</td></tr>
+    <tr><td><kbd>G X</kbd></td><td><code>x</code></td><td><code>x += dx * 0.02</code></td><td>Vertical movement discarded.</td></tr>
+    <tr><td><kbd>G Y</kbd></td><td><code>y</code></td><td><code>y -= dy * 0.02</code></td><td>Horizontal movement discarded.</td></tr>
+    <tr><td><kbd>G Z</kbd></td><td><code>depthOffset</code></td><td><code>depthOffset += dx * 2</code></td><td>Does not move the bone. See below.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3>7.1 Local versus world</h3>
+<p>
+Stored <code>x/y</code> are always parent-local. The transform-space toggle only changes how a grab delta
+is interpreted:
+</p>
+<pre><code>local: (dxu, dyu) = (dx * 0.02, -dy * 0.02)
+world: (dxu, dyu) = rotate(conjugate(parentWorldQuat), (dx * 0.02, -dy * 0.02))</code></pre>
+<p>
+This is the only place the space toggle is read. Rotation with an axis is always world-axis; scale always
+uses the bone's own channels. The toggle's tooltip currently overstates its scope (defect 5 in section 12).
+</p>
+
+<h3>7.2 Behaviour</h3>
+<ul>
+  <li>The bone and every descendant move rigidly. Their own local values do not change.</li>
+  <li>The bound art translates by the same world delta. The pivot stays on the joint.</li>
+  <li>Rotation and scale are untouched. There is no clamp, so a bone can be dragged off-canvas.</li>
+  <li>No snapping, no numeric entry during a drag, no fine mode. The rate is per screen pixel, not per rig unit, so the feel changes with zoom.</li>
+</ul>
+
+<div class="warn">
+<b><code>G Z</code> is a depth-order edit, not a translation.</b>
+It writes <code>depthOffset</code>, whose only role is to bias draw order. The viewport's default
+<code>sort=stack</code> mode ignores that bias entirely, and the flat composite sorts by authored layer
+order first. So today <kbd>G Z</kbd> has no visible effect on the character. Bone <code>z</code>, the term
+that actually moves a layer along the view axis, is only editable through the inspector's <code>z</code>
+field. Either expose true <code>z</code> on the gizmo or relabel the HUD, but do not leave the current
+naming as is.
+</div>
+
+<h2 id="rotate">8. R: rotate</h2>
+
+<p>
+Rate is 0.6 degrees per screen pixel of horizontal movement. Vertical drags do nothing.
+</p>
+
+<h3>8.1 No axis: local roll</h3>
+<pre><code>theta = dx * 0.6 degrees
+q'    = normalize(qStart * Rz(theta))</code></pre>
+<p>
+This post-multiplies a rotation about the bone's own render Z, which is the in-plane axis. The joint spins
+in the screen plane, children swing around it, and the art spins about its pivot. In the flat 2D composite
+this is exactly what you see. In the tilted views it remains the layer's own roll on top of the character
+placement.
+</p>
+
+<h3>8.2 With an axis: world-axis rotation</h3>
+<pre><code>theta     = dx * 0.6 degrees
+worldNext = R_axis(theta) * parentWorldQuat * qStart
+q'        = normalize(conjugate(parentWorldQuat) * worldNext)</code></pre>
+
+<div class="wrap">
+<table>
+  <thead><tr><th>Input</th><th>Render axis</th><th>Behaviour</th></tr></thead>
+  <tbody>
+    <tr><td><kbd>R X</kbd></td><td>screen horizontal</td><td>Tilt. Pitches the bone into or out of the screen. Mostly invisible in the flat composite, fully visible in 2.5D and 3D.</td></tr>
+    <tr><td><kbd>R Y</kbd></td><td>vertical</td><td>Spin. Turns the character about the up axis. This is the turn the shipped editor uses to rotate the character.</td></tr>
+    <tr><td><kbd>R Z</kbd></td><td>toward the viewer</td><td>Roll. In-plane rotation expressed in world space. Same visual axis as axis-less R when the parent has no rotation.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3>8.3 Behaviour</h3>
+<ul>
+  <li>Children rotate around this bone's origin. Standard FK. Their local quaternions are preserved.</li>
+  <li>The flat composite keeps only the projected in-plane angle. Tilt and spin are still stored and drive the 3D view, foreshortening and config selection.</li>
+  <li><code>LAYERCONFIGROTATION_None</code> layers ignore the delta and stay axis-aligned while still following translation.</li>
+  <li>Rotating a bone can swap the layer's drawing through <code>NearestConfig</code>. Buster's head is the extreme case, up to 180 degrees across variants.</li>
+  <li>No snapping and no gimbal constraints. The quaternion is the only state.</li>
+</ul>
+
+<h2 id="scale">9. S: scale</h2>
+
+<pre><code>f  = max(0.05, 1 + dx * 0.006)
+s' = sStart * f</code></pre>
+
+<div class="wrap">
+<table>
+  <thead><tr><th>Input</th><th>Channels written</th><th>Effect</th></tr></thead>
+  <tbody>
+    <tr><td><kbd>S</kbd></td><td><code>scaleX</code>, <code>scaleY</code></td><td>Uniform XY scale of the bound quads about the pivot.</td></tr>
+    <tr><td><kbd>S X</kbd> / <kbd>S Y</kbd></td><td>one channel</td><td>Single-axis stretch or squash.</td></tr>
+    <tr><td><kbd>S Z</kbd></td><td><code>scaleZ</code></td><td>Stored, keyed, interpolated, exported. No visible effect anywhere.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<ul>
+  <li>Only the quads of layers bound to this bone change size: <code>width = 26 * scaleX</code>, <code>height = 26 * scaleY</code>.</li>
+  <li>It is not a skeleton scale. Child bone positions and lengths are unaffected, and the blade gizmo ignores scale entirely. <code>applyScaleToChildren</code> is written as <code>true</code> on export but never read.</li>
+  <li>The 0.05 floor prevents zero and negative scale. Scale never affects depth or draw order.</li>
+</ul>
+
+<h2 id="keys">10. Keying, undo and export</h2>
+
+<h3>10.1 Gesture lifecycle</h3>
+<ol>
+  <li>G/R/S requires a selected key whose <code>x</code> and <code>rotationQuat</code> exist. Otherwise the keystroke is ignored.</li>
+  <li>Picking a bone with no key at the current frame jumps to that bone's nearest key, so a transform always has something to act on.</li>
+  <li><code>beginEdit()</code> pushes one snapshot. The first pointer move anchors the gesture. Every later move writes live values with no further undo entries.</li>
+  <li>Enter or a left click commits. Esc or right-click restores the snapshot and drops the undo entry.</li>
+</ol>
+
+<h3>10.2 Auto-keying</h3>
+<p>
+A live write goes through <code>setValueLive</code>, then <code>setChannelValue</code>, then
+<code>insertKey</code>. One drag therefore keys exactly what it touched:
+</p>
+<ul>
+  <li><kbd>G</kbd> keys <code>x</code> and <code>y</code>.</li>
+  <li><kbd>G Z</kbd> keys <code>depthOffset</code>.</li>
+  <li><kbd>R</kbd> keys <code>rotationQuat</code> only.</li>
+  <li><kbd>S</kbd> keys <code>scaleX</code> and <code>scaleY</code>, or one axis.</li>
+</ul>
+<p>
+Channels that were not written keep tweening on their existing keys. This is the per-bone, per-channel
+model. At the selected frame the result is a partial key, not a full-rig snapshot.
+</p>
+
+<h3>10.3 Interpolation</h3>
+<ul>
+  <li>Scalars interpolate per channel: linear, step, hold, or cubic bezier with Newton solve on X.</li>
+  <li>Quaternions slerp, shortest arc, with the same easing rules.</li>
+  <li>A channel with no keys at all falls back to the bone's bind value.</li>
+  <li>Discrete state such as layer enable and config switches steps at the next key, not at the tween midpoint.</li>
+</ul>
+
+<h3>10.4 Export merge</h3>
+<pre><code>for each frame that any channel has a key on:
+  for each bone in the rig:
+    value = evaluateScalar / evaluateQuat, fallback = bind
+    push fullTransform(bone, value)
+  drop the frame if identical to the previous one
+then prune scalar keys that are exactly linear between neighbours
+     prune quaternion keys that repeat the previous key
+     collapse whole frames that are exactly the linear interpolation of neighbours</code></pre>
+<p>
+This keeps an exported file from inflating back into full-rig snapshots after a one-bone edit. The euler
+triple is written as zeros; <code>applyScaleToChildren</code> is written as <code>true</code>; the parent
+index is copied from the rig.
+</p>
+
+<h2 id="invariants">11. Invariants worth preserving</h2>
+
+<ol>
+  <li><b>Pivot equals bind joint.</b> A config's pivot fraction times the drawn bbox must land on the bone's bind world position within about a pixel. Anything that moves pivots or bind poses must keep this.</li>
+  <li><b>Evaluation is topological by <code>parentIndex</code>.</b> Never sort by <code>depth</code> or array position.</li>
+  <li><b>World transforms are derived, never stored.</b> A pose only stores local values.</li>
+  <li><b>Scale never propagates.</b> If that changes, it becomes a new feature with new measurements, not a cleanup.</li>
+  <li><b>Bone <code>z</code> is geometry; <code>depthOffset</code> is order.</b> Do not add them for sorting or convert one into the other.</li>
+  <li><b>The quaternion is the only rotation state.</b> The euler fields are derived for display and zeroed on export.</li>
+  <li><b>A gesture is one undo entry.</b> Live writes must not stack undo snapshots.</li>
+  <li><b>Auto-key only what changed.</b> Writing every channel on every drag destroys the per-channel model.</li>
+  <li><b>Rates are in screen pixels.</b> Changing the canvas zoom changes the feel; keep that in mind when tuning.</li>
+</ol>
+
+<h2 id="defects">12. Known defects and work items</h2>
+
+<div class="wrap">
+<table>
+  <thead><tr><th>#</th><th>Severity</th><th>Issue</th><th>Evidence</th><th>Suggested action</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>1</td><td><span class="tag hi">High</span></td>
+      <td>Inspector rotation readout decomposes a UE-space quaternion as if it were render space. Displayed roll, tilt and spin are wrong for any non-trivial stored rotation, and editing one field recomposes from the wrong base, corrupting the pose.</td>
+      <td><code>Inspector.tsx:60</code> calls <code>decomposeUE(q)</code> on the stored quat. Verified numerically: <code>composeUE(0, -90, 0)</code> reads back as tilt 0, roll 0, spin -90 instead of roll -90.</td>
+      <td>Call <code>decomposeUE(toRenderQuat(q))</code>, or store render-space quaternions in the document and convert only at the file boundary. Add a round-trip test over several tilt/roll/spin triples.</td>
+    </tr>
+    <tr>
+      <td>2</td><td><span class="tag med">Medium</span></td>
+      <td><code>scaleZ</code> is a dead channel. <kbd>S Z</kbd> writes it, the exporter keeps it, and no renderer reads it. <code>applyScaleToChildren</code> is also unread.</td>
+      <td><code>grep scaleZ</code> finds only format, document, tests and the inspector. <code>scene.ts</code> uses only <code>scale.x</code> and <code>scale.y</code>.</td>
+      <td>Decide whether depth scale is a real feature. If not, remove the Z axis from the scale gesture and hide the inspector field. Either way, document the decision.</td>
+    </tr>
+    <tr>
+      <td>3</td><td><span class="tag med">Medium</span></td>
+      <td><kbd>G Z</kbd> edits <code>depthOffset</code>, not bone <code>z</code>, and the HUD calls it grab. Users read it as translation.</td>
+      <td><code>App.tsx:302</code> writes <code>depthOffset</code>. True <code>z</code> only exists in the inspector.</td>
+      <td>Expose true <code>z</code> on the gizmo (a separate mode or modifier), and relabel the current behaviour as depth order. Update the HUD text.</td>
+    </tr>
+    <tr>
+      <td>4</td><td><span class="tag lo">Low</span></td>
+      <td><code>depthOffset</code> is effectively inert. The flat composite sorts by authored layer order first, and the viewport default <code>sort=stack</code> ignores the bias.</td>
+      <td><code>scene.ts:458</code> sorts by <code>order</code> then bias. <code>stageCore.ts</code> defaults to <code>stack</code>.</td>
+      <td>Confirm the intended authoring value of the channel. If it should reorder in 3D, enable depth sorting by default or remove the bias from the UI.</td>
+    </tr>
+    <tr>
+      <td>5</td><td><span class="tag lo">Low</span></td>
+      <td>The local/world toggle's tooltip implies it applies to all transforms. It only affects grab. R with an axis is always world-axis and S always uses local channels.</td>
+      <td><code>App.tsx:509</code> tooltip; <code>applyTransform</code> reads <code>tx.space</code> only in the grab branch.</td>
+      <td>Either implement space-aware rotation and scale, or scope the label and tooltip to grab.</td>
+    </tr>
+    <tr>
+      <td>6</td><td><span class="tag lo">Low</span></td>
+      <td>Transform rates are per screen pixel, so the same drag moves the character differently at different canvas scales and zoom levels.</td>
+      <td><code>0.02</code> units/px, <code>0.6</code> degrees/px, <code>0.006</code> scale/px in <code>applyTransform</code>.</td>
+      <td>If precision matters, convert the pixel delta into rig units through the current canvas scale before applying.</td>
+    </tr>
+    <tr>
+      <td>7</td><td><span class="tag lo">Low</span></td>
+      <td><code>scene.ts</code> contains about 4 MB of mojibake inside two block comments, and the blob is that size in HEAD.</td>
+      <td>Lines 126 and 142; <code>git cat-file -s HEAD:packages/core/src/scene.ts</code> reports 4,125,133 bytes.</td>
+      <td>Strip the two comment lines and commit. See section 15.</td>
+    </tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="verify">13. Verification recipe</h2>
+
+<pre><code>npm run typecheck
+npm test
+npm run test:load</code></pre>
+
+<p>
+After any change to bone or transform logic, also verify these behaviours by hand or with a probe:
+</p>
+<ol>
+  <li>Move the hip with <kbd>G</kbd>. The whole body must translate rigidly, with no relative drift between layers.</li>
+  <li>Rotate the hip with <kbd>R Y</kbd>. The character must turn as a unit, and every card must turn with it in 2.5D and 3D while remaining in-plane in 2D.</li>
+  <li>Rotate a shoulder with <kbd>R Z</kbd>. Only that arm and its descendants move; the art must pivot at the joint, not at the cell centre.</li>
+  <li>Scale the head with <kbd>S</kbd>. The head art must grow about its pivot; the neck, torso and bone gizmo must not scale.</li>
+  <li>Press <kbd>G Z</kbd>. Confirm whether any visible change is expected under the current sort mode. If none, that is the defect, not a broken build.</li>
+  <li>Start a transform, press <kbd>Esc</kbd>. The pose must restore exactly, with no undo entry left behind.</li>
+  <li>Key one bone on one frame, then scrub. Other bones and other channels must keep their own interpolation.</li>
+  <li>Export and diff against the source file. Unedited bones must come back byte-close, and the frame count must not grow.</li>
+</ol>
+
+<div class="ok">
+<b>Reference measurements already in the repo:</b> pivot contract 0.74 px mean over 376 configs; bind composite 60x88 against the game's 60x88 bake; 12 tested keyframes within 2 px of baked width. These are the regression anchors. Re-run the corresponding tools before claiming a rendering change is neutral.
+</div>
+
+<h2 id="open">14. Open questions</h2>
+<ul>
+  <li>Should the gizmo expose true bone <code>z</code> instead of <code>depthOffset</code>, and what should the modifier or mode look like?</li>
+  <li>Is depth scale (<code>scaleZ</code>) a missing feature or dead schema? The game's own per-pixel depth maps suggest the former, but nothing consumes it yet.</li>
+  <li>Which sort mode is the shipped editor's real 3D behaviour: authored stack or depth bias? The current default is a placeholder while the capture is unresolved.</li>
+  <li>Should transform rates convert screen pixels to rig units so the feel is zoom-independent?</li>
+  <li>Do we keep the inspector's roll/tilt/spin trio, or move to an axis-angle or matrix presentation once defect 1 is fixed?</li>
+</ul>
+
+<h2 id="repo">15. Unrelated repo issue</h2>
+<p>
+Not part of the bone model, but visible while reading the code:
+<code>packages/core/src/scene.ts</code> is about 4.1 MB because lines 126 and 142 contain megabytes of
+mojibake inside block comments. It parses, so builds and tests pass, but it makes the file painful to
+diff, review and open in editors. It arrived in commit <code>7b8e69c</code>. Strip those two lines in a
+separate commit so the change is not mixed into transform work.
+</p>
+
+<hr>
+<p class="muted">
+End of handoff. When this document and the code disagree, the code wins; update the document in the same
+change.
+</p>
+
+</main>
+</body>
+</html>

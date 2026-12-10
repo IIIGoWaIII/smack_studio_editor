@@ -38,15 +38,15 @@ const DEPTH_SPREAD_TARGET = 0.8;
 const RELIEF_DEPTH_TEST = typeof location !== 'undefined' && /[?&]depthtest=1/.test(location.search);
 
 /**
- * Which way the authored depth axis points, as a multiplier on `sprite.depth`.
+ * Which way the authored depth axis points, as a multiplier on `sprite.spatialDepth`.
  *
  * `tools/depth-sign-order.ts` counts, over every installed character, animation and layer pair, how
  * often a depth key contradicts the authored front-to-back layer stack (the stack the 2D composite
- * draws and the game's own bakes agree with). Latest run: `z + depthOffset*0.01` contradicts
- * **60.2%** of 18,821 pairs, while the negated key contradicts **39.8%**. The authored stack is the
- * only oracle available without a captured 3D frame, so the default follows it: `-1`. `?depthsign=pos`
- * restores the old behaviour for A/B. Settling it for real needs one 3D frame at a known
- * `CameraOrthoWidth`, or the shipped `ConvertPositionToDepthOffsetForAnimationTriggered` routine.
+ * draws and the game's own bakes agree with). The negated key contradicts **39.8%** of 18,821 pairs,
+ * the positive one **60.2%**. The authored stack is the only oracle available without a captured 3D
+ * frame, so the default follows it: `-1`. `?depthsign=pos` restores the old behaviour for A/B.
+ * Settling it for real needs one 3D frame at a known `CameraOrthoWidth`, or the shipped
+ * `ConvertPositionToDepthOffsetForAnimationTriggered` routine.
  */
 const DEPTH_SIGN = typeof location !== 'undefined' && /[?&]depthsign=pos/.test(location.search) ? 1 : -1;
 
@@ -552,7 +552,7 @@ export function rebuildSprites(
   draw: FrameDraw | null,
   atlases: THREE.Texture[],
   showDepthDebug: boolean,
-  options: { displace: boolean; index?: TextureIndex; relief: number },
+  options: { displace: boolean; index?: TextureIndex; relief: number; depthSpread?: number },
 ): void {
   const wanted = new Set((draw?.sprites ?? []).map((s) => s.layerId));
   for (const [id, entry] of state.sprites) {
@@ -568,18 +568,23 @@ export function rebuildSprites(
 
   // Authored depth spreads differ by an order of magnitude across the cast (Tate 2.4 rig units,
   // Granite 7.9), so one global multiplier either flattens tight rigs or lets wide ones fall apart.
-  // Normalise each frame's whole stack to DEPTH_SPREAD_TARGET instead, and let the slider scale that.
+  // Normalise to DEPTH_SPREAD_TARGET instead.
+  //
+  // The reference is the *animation's* widest frame, not this frame's. Per-frame normalisation made
+  // the body accordion: Ari `Down strong` authors 0.98..4.63 rig units across its 11 frames
+  // (tools/depth-spread-probe.ts), so every frame got rescaled by up to 4.7x relative to its
+  // neighbour. A constant per animation keeps the scale still while scrubbing, and the widest pose
+  // lands on the tested 0.8 budget.
   //
   // hy4 argued the normalisation is wrong in principle and asked for the authored spread. It is a
   // seam rather than a silent change because the shipped 3D captures already voted on it: the
   // `?depthspread=` sweep at the fitted 20 degree lens scores mask IoU 86.2 / 81.3 / 70.0 at yaw
-  // 0/40/64 for boost 1.0, and 84.4 / 81.6 / 61.8 for boost 2.0. Authored is not a small step past
-  // that - it is ~5x for Granite (7.9 units against a 0.8 target) - i.e. squarely in the direction
-  // that already loses 8 points at 64 degrees. Use `?spread=authored` to see it, not as a default.
-  const depths = (draw?.sprites ?? []).map((sp) => sp.depth);
-  const spread = depths.length ? Math.max(...depths) - Math.min(...depths) : 0;
+  // 0/40/64 for boost 1.0, and 84.4 / 81.6 / 61.8 for boost 2.0. Use `?spread=authored` to see it.
+  const frameDepths = (draw?.sprites ?? []).map((sp) => sp.spatialDepth);
+  const frameSpread = frameDepths.length ? Math.max(...frameDepths) - Math.min(...frameDepths) : 0;
+  const reference = options.depthSpread !== undefined && options.depthSpread > 1e-3 ? options.depthSpread : frameSpread;
   const authoredSpread = typeof location !== 'undefined' && /[?&]spread=authored/.test(location.search);
-  state.depthAutoScale = authoredSpread || !(spread > 1e-3) ? 1 : Math.min(1, DEPTH_SPREAD_TARGET / spread);
+  state.depthAutoScale = authoredSpread || !(reference > 1e-3) ? 1 : Math.min(1, DEPTH_SPREAD_TARGET / reference);
 
   const displacing = options.displace && !showDepthDebug && !!options.index;
 
@@ -621,7 +626,8 @@ export function rebuildSprites(
         drawIndex,
         spin: 0,
         poseQuat: new THREE.Quaternion(),
-        depth: sprite.depth,
+        spatialDepth: sprite.spatialDepth,
+        depthBias: sprite.depthBias,
       };
       state.sprites.set(sprite.layerId, entry);
     }
@@ -690,10 +696,11 @@ export function rebuildSprites(
     if (mat instanceof THREE.MeshBasicMaterial) {
       if (showDepthDebug) {
         // Tint the art rather than filling the cell: the map carries the silhouette, and
-        // dropping it painted 12 overlapping 26-unit quads over the whole viewport.
+        // dropping it painted 12 overlapping 26-unit quads over the whole viewport. The tint shows
+        // bone z, the only term that moves a layer along the view axis.
         if (mat.map !== atlas) mat.map = atlas;
         mat.transparent = false;
-        mat.color.setHSL(Math.max(0, Math.min(1, (sprite.depth + 3) / 6)), 0.85, 0.55);
+        mat.color.setHSL(Math.max(0, Math.min(1, (sprite.spatialDepth + 3) / 6)), 0.85, 0.55);
         mat.alphaTest = 0.5;
         mat.opacity = 1;
       } else {
@@ -716,7 +723,7 @@ export function rebuildSprites(
     const cx = options.displace ? sprite.centerX3d : sprite.centerX;
     const cy = options.displace ? sprite.centerY3d : sprite.centerY;
     const cz =
-      DEPTH_SIGN * sprite.depth * DEPTH_SCALE * state.depthScale * state.depthAutoScale * depthSpreadBoost() +
+      DEPTH_SIGN * sprite.spatialDepth * DEPTH_SCALE * state.depthScale * state.depthAutoScale * depthSpreadBoost() +
       (options.displace ? sprite.offsetZ3d : 0);
     // Rig depth runs towards the viewer (core +Z) and the viewport world is Z up, so depth is
     // negative Y: `rigToWorld` is the one conversion between the two.
@@ -733,7 +740,8 @@ export function rebuildSprites(
     // authored stack always wins. Room sits at -31..-9, the bone overlay at 10000+.
     entry.mesh.renderOrder = 1000 + drawIndex * 3 + 2;
     entry.mesh.visible = true;
-    entry.depth = DEPTH_SIGN * sprite.depth;
+    entry.spatialDepth = sprite.spatialDepth;
+    entry.depthBias = sprite.depthBias;
     entry.drawIndex = drawIndex;
 
     if (entry.back) {

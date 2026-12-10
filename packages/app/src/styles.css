@@ -420,6 +420,32 @@ button:disabled {
   border-radius: 0 var(--radius) var(--radius) 0;
 }
 
+.tx-guide {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.tx-guide .rubber {
+  stroke: rgba(255, 204, 87, 0.55);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+}
+
+.tx-guide .axis {
+  stroke-width: 1.5;
+  opacity: 0.9;
+}
+
+.tx-guide .pivot {
+  fill: none;
+  stroke: #ffcc57;
+  stroke-width: 1.5;
+}
+
 .tx-hud {
   position: absolute;
   left: 50%;

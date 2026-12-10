@@ -23,6 +23,134 @@ export function toRenderQuat(q: { x: number; y: number; z: number; w: number }):
   return normalizeQuat({ x: q.x, y: q.z, z: -q.y, w: q.w });
 }
 
+/** Inverse of `toRenderQuat`: a render-space quaternion in the file's UE axes. */
+export function toUEQuat(q: Quat): Quat {
+  return normalizeQuat({ x: q.x, y: -q.z, z: q.y, w: q.w });
+}
+
+/**
+ * Blender's bone basis in the editor.
+ *
+ * Smack Studio's native bone frame points along +X (the blade). Blender's bone-local frame points
+ * along +Y. Rotating -90 degrees about render Z maps +Y onto +X, so the editor can store pose
+ * channels in a frame where Y is the twist/length axis and X/Z are perpendicular, exactly like
+ * Blender Pose Mode, while the file keeps its native +X convention.
+ */
+export const BONE_BASIS: Quat = { x: 0, y: 0, z: -Math.SQRT1_2, w: Math.SQRT1_2 };
+
+/** The bone's rest frame with Blender axes: +Y head to tail, in parent-local space. */
+export function bindFrameQuat(bind: Pick<BoneTransform, 'rotationQuat'>): Quat {
+  return normalizeQuat(mulQuat(toRenderQuat(bind.rotationQuat), BONE_BASIS));
+}
+
+/** The bind entry the editor uses for delta math; a zero bind keeps rigs without one reversible. */
+export function bindForBone(rig: AnimationRig | undefined, boneIndex: number): BoneTransform {
+  const bind = rig?.bindTransformList.find((t) => t.boneIndex === boneIndex);
+  if (bind) return bind;
+  return {
+    boneIndex,
+    x: 0,
+    y: 0,
+    z: 0,
+    rotation: 0,
+    tilt: 0,
+    spin: 0,
+    rotationQuat: { x: 0, y: 0, z: 0, w: 1 },
+    scaleX: 1,
+    scaleY: 1,
+    scaleZ: 1,
+    applyScaleToChildren: true,
+    depthOffset: 0,
+    parentBoneIndex: -1,
+  };
+}
+
+/** An absolute pose whose quaternion is in render axes (already converted from the file). */
+export interface RenderPose {
+  x: number;
+  y: number;
+  z: number;
+  quat: Quat;
+  scaleX: number;
+  scaleY: number;
+  scaleZ: number;
+  depthOffset: number;
+}
+
+/**
+ * Pose channels as stored by the editor: deltas from the bind pose, in the bone's rest frame.
+ * Zero position, identity rotation and unit scale at rest, exactly like Blender Pose Mode.
+ */
+export interface BoneDelta {
+  x: number;
+  y: number;
+  z: number;
+  quat: Quat;
+  scaleX: number;
+  scaleY: number;
+  scaleZ: number;
+  depthOffset: number;
+}
+
+/**
+ * Absolute render-space pose -> editor delta.
+ *
+ * `parentLocalPos = bind.pos + R(bind.quat * B) * deltaPos`, and
+ * `parentLocalQuat = bind.quat * B * deltaQuat * conj(B)`. Both are inverted here, so import and
+ * export are lossless: feeding the result through `deltaToLocalPose` returns the input.
+ */
+export function renderPoseToDelta(bind: BoneTransform, pose: RenderPose): BoneDelta {
+  const frame = bindFrameQuat(bind);
+  const offset = rotate(conjQuat(frame), { x: pose.x - bind.x, y: pose.y - bind.y, z: pose.z - bind.z });
+  const poseQ = normalizeQuat(pose.quat);
+  const deltaQ = normalizeQuat(
+    mulQuat(conjQuat(BONE_BASIS), mulQuat(conjQuat(toRenderQuat(bind.rotationQuat)), mulQuat(poseQ, BONE_BASIS))),
+  );
+  return {
+    x: offset.x,
+    y: offset.y,
+    z: offset.z,
+    quat: deltaQ,
+    scaleX: pose.scaleX,
+    scaleY: pose.scaleY,
+    scaleZ: pose.scaleZ,
+    depthOffset: pose.depthOffset,
+  };
+}
+
+/** File snapshot (UE quaternion) -> editor delta. */
+export function snapshotToDelta(bind: BoneTransform, snapshot: BoneTransform): BoneDelta {
+  return renderPoseToDelta(bind, {
+    x: snapshot.x,
+    y: snapshot.y,
+    z: snapshot.z,
+    quat: toRenderQuat(snapshot.rotationQuat),
+    scaleX: snapshot.scaleX,
+    scaleY: snapshot.scaleY,
+    scaleZ: snapshot.scaleZ,
+    depthOffset: snapshot.depthOffset,
+  });
+}
+
+/** Editor delta -> absolute parent-local pose in render axes. Convert the quaternion at export. */
+export function deltaToLocalPose(bind: BoneTransform, delta: BoneDelta): RenderPose {
+  const frame = bindFrameQuat(bind);
+  const offset = rotate(frame, { x: delta.x, y: delta.y, z: delta.z });
+  const localQ = normalizeQuat(
+    mulQuat(toRenderQuat(bind.rotationQuat), mulQuat(BONE_BASIS, mulQuat(delta.quat, conjQuat(BONE_BASIS)))),
+  );
+  return {
+    x: bind.x + offset.x,
+    y: bind.y + offset.y,
+    z: bind.z + offset.z,
+    quat: localQ,
+    scaleX: delta.scaleX,
+    scaleY: delta.scaleY,
+    scaleZ: delta.scaleZ,
+    depthOffset: delta.depthOffset,
+  };
+}
+
 export function normalizeQuat(q: Quat): Quat {
   const len = Math.hypot(q.x, q.y, q.z, q.w) || 1;
   return { x: q.x / len, y: q.y / len, z: q.z / len, w: q.w / len };
@@ -276,17 +404,19 @@ export function sampleRig(anim: Animation, frame: number, opts: SampleOptions = 
   const values = anim.animationRigKeyframesDict_values;
   // The rig dict also stores entries for other timelines: Ari and Katsuro `Jump 2` frame 0 both have
   // a full rig pose filed under timeline id 2 (PlayerHitbox "Hurtboxes") *before* the AnimationRig
-  // entry, and the two poses differ by up to 0.87 rig units. Pick by timeline identity when the
-  // arrays are actually paired - they are not always (Antagon Walk has 33 keys and 42 timeline ids),
-  // so positional filtering is only trusted when the lengths agree.
+  // entry, and the two poses differ by up to 0.87 rig units. Drop entries filed under a known
+  // non-rig timeline. The timeline-id array is not always paired with the keys (Antagon Walk has 33
+  // keys and 42 ids), so this filters by id where one exists instead of trusting the lengths.
   const tids = anim.animationRigKeyframesDict_timelineIds ?? [];
-  const rigTimelineIds = new Set(
-    (anim.animationTimelines ?? []).filter((t) => t.timelineType === 'AnimationRig').map((t) => t.timelineId),
-  );
-  const pairable = tids.length === keys.length && rigTimelineIds.size > 0;
+  const primaryRigId = (anim.animationTimelines ?? []).find((t) => t.timelineType === 'AnimationRig')?.timelineId;
   const allEntries = keys.map((f, i) => ({ f, i }));
-  const rigEntries = pairable ? allEntries.filter((o) => rigTimelineIds.has(tids[o.i]!)) : allEntries;
-  const entries = rigEntries.length ? rigEntries : allEntries;
+  // Entries filed under any other timeline are not this rig's bones. That includes known hitbox
+  // tracks and stale ids that no timeline declares (Katsuro Walk@99 has a second entry under id 5).
+  const filtered = allEntries.filter((o) => {
+    const tid = tids[o.i];
+    return tid === undefined || primaryRigId === undefined || tid === primaryRigId;
+  });
+  const entries = filtered.length ? filtered : allEntries;
   // The shipped dict can hold two entries for the same frame (24 cast-wide, 22 of them differing
   // materially; Katsuro Walk@99/100/103 are the cases that matter). Make the choice explicit and
   // deterministic: first entry wins. That is the order the arrays are authored in, and measured
@@ -313,7 +443,19 @@ export function sampleRig(anim: Animation, frame: number, opts: SampleOptions = 
     }
   }
 
-  const prevContent = values[prev.i]?.contentList[0];
+  const prevContentEntry = (from: (typeof order)[number]): RigKeyContent | undefined => {
+    // An empty contentList is a hold boundary, not a blank pose. Walk back to the last entry that
+    // actually contains a rig snapshot so the character keeps its pose through the hold
+    // (Katsuro Crouch@58 is the measured case).
+    let idx = order.indexOf(from);
+    for (; idx >= 0; idx--) {
+      const content = values[order[idx]!.i]?.contentList[0];
+      if (content) return content;
+    }
+    return undefined;
+  };
+
+  const prevContent = prevContentEntry(prev);
   if (!prevContent) return null;
   const nextContent = values[next.i]?.contentList[0];
   const nextValue = values[next.i];
@@ -452,26 +594,27 @@ export function resolveLayerSprite(
 
 
 /**
- * The shipped rig stores one quaternion plus a redundant euler triple. The editor's rotation
- * modes map to UE axes: roll (in-plane) about Y, pitch (tilt) about X, yaw (spin) about Z, and
- * UE composes rotators as Rz(yaw) * Ry(roll) * Rx(pitch). These helpers let the UI edit tilt and
- * spin without losing the other two angles.
+ * Euler helpers for an editor pose delta.
+ *
+ * The delta lives in the bone's rest frame (BONE_BASIS), so the angles are read directly from the
+ * quaternion: no render/UE permutation is involved. X and Z are perpendicular to the bone, Y twists
+ * along it. Composition is Rz(z) * Ry(y) * Rx(x), the same order Blender's XYZ euler uses.
  */
-export function composeUE(tiltDeg: number, rollDeg: number, spinDeg: number): Quat {
+export function composeEuler(xDeg: number, yDeg: number, zDeg: number): Quat {
   const half = (d: number): number => (d * DEG) / 2;
-  const qx = { x: Math.sin(half(tiltDeg)), y: 0, z: 0, w: Math.cos(half(tiltDeg)) };
-  const qy = { x: 0, y: Math.sin(half(rollDeg)), z: 0, w: Math.cos(half(rollDeg)) };
-  const qz = { x: 0, y: 0, z: Math.sin(half(spinDeg)), w: Math.cos(half(spinDeg)) };
+  const qx = { x: Math.sin(half(xDeg)), y: 0, z: 0, w: Math.cos(half(xDeg)) };
+  const qy = { x: 0, y: Math.sin(half(yDeg)), z: 0, w: Math.cos(half(yDeg)) };
+  const qz = { x: 0, y: 0, z: Math.sin(half(zDeg)), w: Math.cos(half(zDeg)) };
   return normalizeQuat(mulQuat(mulQuat(qz, qy), qx));
 }
 
-/** Decompose a render-space quaternion back to UE tilt/roll/spin degrees. */
-export function decomposeUE(render: Quat): { tilt: number; roll: number; spin: number } {
-  // Render axes were produced by (x, z, -y); invert that mapping first.
-  const q = normalizeQuat({ x: render.x, y: -render.z, z: render.y, w: render.w });
-  const sinp = 2 * (q.w * q.x + q.y * q.z);
-  const pitch = Math.asin(Math.max(-1, Math.min(1, sinp)));
-  const roll = Math.atan2(2 * (q.w * q.y - q.z * q.x), 1 - 2 * (q.x * q.x + q.y * q.y));
-  const yaw = Math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z));
-  return { tilt: pitch / DEG, roll: roll / DEG, spin: yaw / DEG };
+/** Decompose a pose delta back to X/Y/Z degrees. Order is Rz(z) * Ry(y) * Rx(x). */
+export function decomposeEuler(q: Quat): { x: number; y: number; z: number } {
+  const n = normalizeQuat(q);
+  // Matrix elements of Rz * Ry * Rx, written in quaternion form.
+  const sinY = Math.max(-1, Math.min(1, 2 * (n.w * n.y - n.z * n.x)));
+  const y = Math.asin(sinY);
+  const x = Math.atan2(2 * (n.y * n.z + n.w * n.x), 1 - 2 * (n.x * n.x + n.y * n.y));
+  const z = Math.atan2(2 * (n.x * n.y + n.w * n.z), 1 - 2 * (n.y * n.y + n.z * n.z));
+  return { x: x / DEG, y: y / DEG, z: z / DEG };
 }
