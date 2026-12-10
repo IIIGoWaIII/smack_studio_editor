@@ -206,6 +206,18 @@ try {
   }
 
   const fmt = (v) => (typeof v === 'number' ? v.toFixed(2) : String(v));
+  // DUMP=1 prints the signed per-layer screen movement and the world depth it came from, which is
+  // what a depth-sign decision actually needs: paint order and parallax magnitude are both
+  // sign-blind.
+  if (process.env.DUMP === '1') {
+    console.log('  layerId,orderIndex,depthZ,dx,dy');
+    for (const r3 of three.order) {
+      const r2 = byId2.get(r3.layerId);
+      if (!r2) continue;
+      const i = order2.indexOf(r3.layerId);
+      console.log(`  ${r3.layerId},${i},${r3.z.toFixed(4)},${((r3.px - r2.px) / artPx(two)).toFixed(3)},${((r3.py - r2.py) / artPx(two)).toFixed(3)}`);
+    }
+  }
   console.log(`${url}`);
   console.log(`  pixelation 2D: ${(s2.onePxShare * 100).toFixed(1)}% 1px runs (mode ${s2.mode}px)`);
   console.log(`  pixelation 3D: ${(s3.onePxShare * 100).toFixed(1)}% 1px runs (mode ${s3.mode}px)`);

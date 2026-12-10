@@ -305,7 +305,7 @@ export function evaluateQuat(keys: QuatKey[], frame: number, fallback: { x: numb
     const track = resolveRigTrack(timelineId);
     const marker: RigFrameMarker = {
       frame,
-      overrideCanvasScale: value.overrideCanvasScale ?? 0,
+      overrideCanvasScale: value.overrideCanvasScale ?? 1,
       overrideCanvasOffsetX: value.overrideCanvasOffsetX ?? 0,
       overrideCanvasOffsetY: value.overrideCanvasOffsetY ?? 0,
       overrideCanvasOffsetZ: value.overrideCanvasOffsetZ ?? 0,
@@ -932,7 +932,7 @@ export function mergeToSnapshots(doc: AnimationDoc, anim: Animation, project: Ch
       };
       const value: RigKeyValue = {
         contentList: [content],
-        overrideCanvasScale: marker?.overrideCanvasScale ?? 0,
+        overrideCanvasScale: marker?.overrideCanvasScale ?? 1,
         overrideCanvasOffsetX: marker?.overrideCanvasOffsetX ?? 0,
         overrideCanvasOffsetY: marker?.overrideCanvasOffsetY ?? 0,
         overrideCanvasOffsetZ: marker?.overrideCanvasOffsetZ ?? 0,

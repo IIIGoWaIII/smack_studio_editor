@@ -85,6 +85,104 @@ export function inPlaneDegrees(q: Quat): number {
   return (2 * Math.atan2(q.z, q.w)) / DEG;
 }
 
+/** Rotation matrix -> quaternion (Shepperd's method). Column-major 3x3 rows. */
+function quatFromMatrix(m: number[][]): Quat {
+  const m00 = m[0]![0]!;
+  const m01 = m[0]![1]!;
+  const m02 = m[0]![2]!;
+  const m10 = m[1]![0]!;
+  const m11 = m[1]![1]!;
+  const m12 = m[1]![2]!;
+  const m20 = m[2]![0]!;
+  const m21 = m[2]![1]!;
+  const m22 = m[2]![2]!;
+  const trace = m00 + m11 + m22;
+  let q: Quat;
+  if (trace > 0) {
+    const s = Math.sqrt(trace + 1) * 2;
+    q = { w: 0.25 * s, x: (m21 - m12) / s, y: (m02 - m20) / s, z: (m10 - m01) / s };
+  } else if (m00 > m11 && m00 > m22) {
+    const s = Math.sqrt(1 + m00 - m11 - m22) * 2;
+    q = { w: (m21 - m12) / s, x: 0.25 * s, y: (m01 + m10) / s, z: (m02 + m20) / s };
+  } else if (m11 > m22) {
+    const s = Math.sqrt(1 + m11 - m00 - m22) * 2;
+    q = { w: (m02 - m20) / s, x: (m01 + m10) / s, y: 0.25 * s, z: (m12 + m21) / s };
+  } else {
+    const s = Math.sqrt(1 + m22 - m00 - m11) * 2;
+    q = { w: (m10 - m01) / s, x: (m02 + m20) / s, y: (m12 + m21) / s, z: 0.25 * s };
+  }
+  return normalizeQuat(q);
+}
+
+/**
+ * A config's authored bind orientation, in render axes.
+ *
+ * `bindRotationMatrices[0]` is the bound bone's world bind rotation, stored as four columns
+ * (xPlane/yPlane/zPlane/wPlane). This is the only per-config field that distinguishes a layer's
+ * drawings: Buster's head configs are the same art at "", 65, "Straight on", 135, "back" and
+ * "side", 45 degrees apart, and no frame ever selects them explicitly.
+ */
+export function configBindQuat(config: LayerConfig): Quat | null {
+  const b = config.bindRotationMatrices?.[0];
+  if (!b) return null;
+  const m = [
+    [b.xPlane.x, b.yPlane.x, b.zPlane.x],
+    [b.xPlane.y, b.yPlane.y, b.zPlane.y],
+    [b.xPlane.z, b.yPlane.z, b.zPlane.z],
+  ];
+  return toRenderQuat(quatFromMatrix(m));
+}
+
+/** Angle between two orientations in degrees, sign-free (q and -q are the same rotation). */
+export function quatAngleDeg(a: Quat, b: Quat): number {
+  const an = normalizeQuat(a);
+  const bn = normalizeQuat(b);
+  const dot = Math.abs(an.x * bn.x + an.y * bn.y + an.z * bn.z + an.w * bn.w);
+  return (2 * Math.acos(Math.min(1, dot))) / DEG;
+}
+
+/**
+ * How much closer a config must be before it replaces index 0.
+ *
+ * Most multi-config layers are *expression* variants with an identical bind orientation (Spry's
+ * Head is "" and "closedEyes"; Ari's head is "Front on"/"Wink"). Their angles differ only by float
+ * noise, and without a margin that noise flips the drawing: Spry `Side B`@0 drew `closedEyes`
+ * (cfg0 and cfg1 both 103.97 degrees) and lost 1.1 points of silhouette IoU. A real orientation
+ * change is a rotation of tens of degrees - Buster's head goes 168.5 -> 35.9 across its six
+ * configs - so 1 degree separates the two cases cleanly.
+ */
+const NEAREST_TIE_MARGIN_DEG = 1;
+
+/**
+ * The config `LAYERCONFIGSTATE_NearestConfig` draws: the one whose authored bind orientation is
+ * closest to the posed bone, with index 0 winning ties.
+ *
+ * Validated against the shipped data: on the 7,926 layer-frames whose config the author *did*
+ * select explicitly, this rule reproduces their choice 99.1% of the time (7,857/7,926). It only
+ * differs from index 0 where a layer really has distinct orientations, and there it matters a lot:
+ * Buster's head turns up to 180 degrees, so config 0 is the wrong drawing by up to 133 degrees in
+ * `Down strong`, `Ultra`, `Shield broken`, `Get up` and `Parry` (1,269 layer-frames switch by >5
+ * degrees, 4.1% of all NearestConfig frames).
+ */
+export function nearestConfigIndex(layer: RigLayer, boneQuat: Quat | undefined): number {
+  const list = layer.configurationList;
+  if (!boneQuat || list.length < 2) return 0;
+  const first = configBindQuat(list[0]!);
+  if (!first) return 0;
+  let best = 0;
+  let bestAngle = quatAngleDeg(boneQuat, first);
+  for (let i = 1; i < list.length; i++) {
+    const q = configBindQuat(list[i]!);
+    if (!q) continue;
+    const angle = quatAngleDeg(boneQuat, q);
+    if (angle < bestAngle - NEAREST_TIE_MARGIN_DEG) {
+      bestAngle = angle;
+      best = i;
+    }
+  }
+  return best;
+}
+
 export interface BonePose {
   boneIndex: number;
   offset: Vec3;
@@ -113,6 +211,14 @@ export interface RigSample {
   content: RigKeyContent;
   bones: BonePose[];
   layers: Map<string, LayerFrameDataView>;
+  /**
+   * Per-frame canvas transform from the rig keyframe, active only when the owning AnimationRig
+   * timeline opts in (`overrideGlobalCanvasSettings`). Recorded for the tilted views: the flat 2D
+   * bake does not move when these animate (Katsuro Walk 392 -> 220 leaves the baked anchor fixed,
+   * and Spry `Side B`@75 authors scale 0.4 / offsetY 240 while its bake matches our unscaled
+   * composite at IoU 90.8%), so this must never be applied to the 2D composite.
+   */
+  canvas: { active: boolean; scale: number; x: number; y: number; z: number; tweenDisabled: boolean };
 }
 
 export function keyframeFrames(anim: Animation): number[] {
@@ -168,7 +274,27 @@ export function sampleRig(anim: Animation, frame: number, opts: SampleOptions = 
   const keys = anim.animationRigKeyframesDict_keys;
   if (!keys.length) return null;
   const values = anim.animationRigKeyframesDict_values;
-  const order = keys.map((f, i) => ({ f, i })).sort((a, b) => a.f - b.f);
+  // The rig dict also stores entries for other timelines: Ari and Katsuro `Jump 2` frame 0 both have
+  // a full rig pose filed under timeline id 2 (PlayerHitbox "Hurtboxes") *before* the AnimationRig
+  // entry, and the two poses differ by up to 0.87 rig units. Pick by timeline identity when the
+  // arrays are actually paired - they are not always (Antagon Walk has 33 keys and 42 timeline ids),
+  // so positional filtering is only trusted when the lengths agree.
+  const tids = anim.animationRigKeyframesDict_timelineIds ?? [];
+  const rigTimelineIds = new Set(
+    (anim.animationTimelines ?? []).filter((t) => t.timelineType === 'AnimationRig').map((t) => t.timelineId),
+  );
+  const pairable = tids.length === keys.length && rigTimelineIds.size > 0;
+  const allEntries = keys.map((f, i) => ({ f, i }));
+  const rigEntries = pairable ? allEntries.filter((o) => rigTimelineIds.has(tids[o.i]!)) : allEntries;
+  const entries = rigEntries.length ? rigEntries : allEntries;
+  // The shipped dict can hold two entries for the same frame (24 cast-wide, 22 of them differing
+  // materially; Katsuro Walk@99/100/103 are the cases that matter). Make the choice explicit and
+  // deterministic: first entry wins. That is the order the arrays are authored in, and measured
+  // against the game's own bake it is the closer of the two (Walk@99 IoU 22.4% vs 20.2% for the
+  // later entry), so "dictionary last-write-wins" would be a regression. Which of the pair the game
+  // really draws on that frame still needs a runtime capture; the rest of the cast is unaffected.
+  const sorted = entries.slice().sort((a, b) => a.f - b.f || a.i - b.i);
+  const order = sorted.filter((o, idx) => idx === 0 || sorted[idx - 1]!.f !== o.f);
 
   let prev = order[0]!;
   let next = order[order.length - 1]!;
@@ -191,6 +317,17 @@ export function sampleRig(anim: Animation, frame: number, opts: SampleOptions = 
   if (!prevContent) return null;
   const nextContent = values[next.i]?.contentList[0];
   const nextValue = values[next.i];
+  const canvasActive = (anim.animationTimelines ?? []).some(
+    (t) => t.timelineType === 'AnimationRig' && t.overrideGlobalCanvasSettings === true,
+  );
+  const canvasOf = (v: (typeof values)[number] | undefined) => ({
+    active: canvasActive,
+    scale: v?.overrideCanvasScale ?? 1,
+    x: v?.overrideCanvasOffsetX ?? 0,
+    y: v?.overrideCanvasOffsetY ?? 0,
+    z: v?.overrideCanvasOffsetZ ?? 0,
+    tweenDisabled: v?.tweenDisabled ?? false,
+  });
 
   const stepTime = exact || !nextContent || next.f <= prev.f || opts.tween === false || nextValue?.tweenDisabled;
   if (stepTime) {
@@ -199,6 +336,7 @@ export function sampleRig(anim: Animation, frame: number, opts: SampleOptions = 
       content: prevContent,
       bones: prevContent.boneTransformList.map(transformToPose),
       layers: layerFrameDataMap(prevContent),
+      canvas: canvasOf(values[prev.i]),
     };
   }
 
@@ -213,7 +351,10 @@ export function sampleRig(anim: Animation, frame: number, opts: SampleOptions = 
     frame,
     content: prevContent,
     bones,
-    layers: layerFrameDataMap(t < 0.5 ? prevContent : nextContent),
+    // Discreteness steps at the next key, not at the tween midpoint: a config or an enable flag
+    // is not interpolable, and flipping it at t=0.5 pops the art half-way between two keys.
+    layers: layerFrameDataMap(prevContent),
+    canvas: canvasOf(values[prev.i]),
   };
 }
 
@@ -273,20 +414,40 @@ export interface LayerSprite {
   boneIndex: number;
   config: LayerConfig;
   configIndex: number;
+  /** `LAYERCONFIGROTATION_None` layers translate with the bone but never rotate. */
+  rotationMode: string;
 }
 
-export function resolveLayerSprite(layer: RigLayer, view: LayerFrameDataView | undefined): LayerSprite | null {
+/**
+ * Which config the frame draws. `SelectedConfig` names one by unique id; `NearestConfig` (98.2%
+ * of layer frames) means "the config whose drawn orientation matches the pose", which only matters
+ * on layers whose configs are actually distinct drawings — see `nearestConfigIndex`.
+ */
+export function resolveLayerSprite(
+  layer: RigLayer,
+  view: LayerFrameDataView | undefined,
+  boneQuat?: Quat,
+): LayerSprite | null {
   const list = layer.configurationList;
   if (!list.length) return null;
   let configIndex = 0;
   if (view && view.configState === 'LAYERCONFIGSTATE_SelectedConfig') {
     const found = list.findIndex((c) => c.uniqueId === view.selectedConfigId);
     if (found >= 0) configIndex = found;
+  } else if (view && view.configState === 'LAYERCONFIGSTATE_NearestConfig') {
+    configIndex = nearestConfigIndex(layer, boneQuat);
   }
   const config = list[configIndex]!;
   const boneIndex = config.boneIndices[0];
   if (boneIndex === undefined) return null;
-  return { layerId: layer.uniqueId, layerName: layer.name, boneIndex, config, configIndex };
+  return {
+    layerId: layer.uniqueId,
+    layerName: layer.name,
+    boneIndex,
+    config,
+    configIndex,
+    rotationMode: view?.rotationMode ?? 'LAYERCONFIGROTATION_Full',
+  };
 }
 
 

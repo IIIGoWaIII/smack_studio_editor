@@ -66,7 +66,13 @@ export function App() {
   const [showDepth, setShowDepth] = useState(false);
   const [pickedBone, setPickedBone] = useState<number | null>(null);
   const [space, setSpace] = useState<'local' | 'world'>('local');
-  const [relief, setRelief] = useState(0);
+  const [relief, setRelief] = useState(() => {
+    // `?relief=N` lets the tilted views be measured headlessly; the UI default stays 0 because the
+    // shipped captures show no puff. Used by tools/check-3d.mjs to score the relief grid.
+    const m = typeof location !== 'undefined' ? /[?&]relief=([\d.]+)/.exec(location.search) : null;
+    const n = Number(m?.[1]);
+    return Number.isFinite(n) ? n : 0;
+  });
   // Authored depth separates layers by up to 4 rig units, and the head carries -0.96 of that: at a
   // wide yaw it slides a few art pixels off the neck and the character reads as detached. The tilted
   // views scale the whole spread (0 = one flat stack, 1 = full authored depth); the default keeps the

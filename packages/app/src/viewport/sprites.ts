@@ -11,6 +11,15 @@ const CELL_PX = 256;
 /** Quads across one relief shell's art bbox. The depth maps are smooth puffs, but the grid has to be
  *  fine enough that a displaced quad does not open a notch in the silhouette once the relief slider
  *  exaggerates the puff, so it tracks the art resolution instead of a fixed 64. */
+/**
+ * Quads across one relief shell's art bbox. The grid is `min(RELIEF_GRID, bbox)`, so this cap only
+ * reduces resolution when a layer's art bbox exceeds 128 px. gpt-6-luna flagged the tessellation as a
+ * cause of terraces ("2 px vertex spacing before smaller alpha boxes reduce sampling"); the census in
+ * `tools/relief-grid-census.ts` says otherwise - across 367 front albedo cells, **zero** are wider or
+ * taller than 128 px, so the grid already runs at exactly 1.00 px per vertex (mean and worst both
+ * 1.00). Raising the cap is a no-op on this cast, which is why `?reliefgrid=` was measured and then
+ * removed rather than shipped as a second inert flag.
+ */
 const RELIEF_GRID = 128;
 /** Albedo framing for the 3D shells. The `_scaledUp_` cell is the same art at the resolution the depth
  *  maps are authored on; against the shipped 3D capture it scores better on the mask IoU than the plain
@@ -18,18 +27,41 @@ const RELIEF_GRID = 128;
  *  within 6% (9270 vs 8774), where the plain cell is 14-18% over. `?albedo=plain` switches back. */
 const ALBEDO_UP = typeof location === 'undefined' || !/[?&]albedo=plain/.test(location.search);
 
-/** Ceiling on a layer's puff, in rig units before the relief multiplier. The shipped maxDepth values
- *  run up to 2.3 rig units on an 8.9-unit character, and a front/back pair then separates by more
- *  than 4 units: measured, that ghosts a second silhouette and shifts parts by up to 12 art pixels,
- *  which reads as the character coming apart. 1 unit keeps the shape while bounding the shift to
- *  about a tenth of the body; the relief slider multiplies it (default 2 = "twice as strong"). */
-const RELIEF_MAX_UNITS = 1.0;
-
 /** Depth budget for a whole layer stack, in rig units. ~9% of an 8.9-unit body: enough parallax to
  *  read as 3D, small enough that no shipped character's head separates from its neck under the
  *  allowed orbit. Authored spreads run from 2.4 (Tate) to 7.9 (Granite) units, so each frame is
  *  normalised to this instead of multiplying everything by one global constant. */
 const DEPTH_SPREAD_TARGET = 0.8;
+
+/** Relief shells take part in the depth buffer instead of pure painter order. Off by default - the
+ *  measured cost is documented at the material - and `?depthtest=1` turns it on for re-measurement. */
+const RELIEF_DEPTH_TEST = typeof location !== 'undefined' && /[?&]depthtest=1/.test(location.search);
+
+/**
+ * Which way the authored depth axis points, as a multiplier on `sprite.depth`.
+ *
+ * `tools/depth-sign-order.ts` counts, over every installed character, animation and layer pair, how
+ * often a depth key contradicts the authored front-to-back layer stack (the stack the 2D composite
+ * draws and the game's own bakes agree with). Latest run: `z + depthOffset*0.01` contradicts
+ * **60.2%** of 18,821 pairs, while the negated key contradicts **39.8%**. The authored stack is the
+ * only oracle available without a captured 3D frame, so the default follows it: `-1`. `?depthsign=pos`
+ * restores the old behaviour for A/B. Settling it for real needs one 3D frame at a known
+ * `CameraOrthoWidth`, or the shipped `ConvertPositionToDepthOffsetForAnimationTriggered` routine.
+ */
+const DEPTH_SIGN = typeof location !== 'undefined' && /[?&]depthsign=pos/.test(location.search) ? 1 : -1;
+
+/** Multiplier on the whole depth axis (`?depthscale=N`), for fitting the magnitude once the sign is
+ *  pinned. The shipped `depthOffset` factor of 0.01 rig units is scale-consistent but its magnitude
+ *  is not proven (any value in ~0.002..0.02 orders the layers identically). */
+const DEPTH_SCALE = (() => {
+  const m = typeof location !== 'undefined' ? /[?&]depthscale=([\d.]+)/.exec(location.search) : null;
+  const n = Number(m?.[1]);
+  return Number.isFinite(n) && n > 0 ? n : 1;
+})();
+
+/** Close the relief shell with a side wall along the silhouette (`?rim=1`). The depth cells mark
+ *  outside with 0, so the boundary is exact; the wall spans front height to back height. */
+const RELIEF_RIM = typeof location !== 'undefined' && /[?&]rim=1/.test(location.search);
 
 /** Measurement multiplier on the whole stack's depth separation: `?depthspread=N`. The shipped capture
  *  is the only oracle for how far apart the layers sit, and at an oblique yaw the separation decides
@@ -168,12 +200,29 @@ function alphaBox(atlases: THREE.Texture[], entry: TextureEntry): CellBox | null
 }
 
 /** Depth-map value (0..1) for a point of the *plain* cell, sampled through the _scaledUp_
- *  framing the maps are authored on. */function sampleDepth(depth: ImageData, plain: CellBox, up: CellBox, px: number, py: number): number {
+ *  framing the maps are authored on.
+ *
+ *  Bilinear, not nearest: the grid only carries 128 vertices across the art, so rounding to the
+ *  nearest texel turns a smooth ramp into terraces and the shell reads as horizontal banded slices
+ *  instead of one puff (all three reviewers flagged it independently, and the shipped maps are
+ *  smooth — Ari's hip has 233 distinct values with no row-mean jump above 4). */
+function sampleDepth(depth: ImageData, plain: CellBox, up: CellBox, px: number, py: number): number {
   const sx = up.x0 + ((px - plain.x0) / Math.max(1e-6, plain.w)) * up.w;
   const sy = up.y0 + ((py - plain.y0) / Math.max(1e-6, plain.h)) * up.h;
-  const ix = Math.min(depth.width - 1, Math.max(0, Math.round(sx)));
-  const iy = Math.min(depth.height - 1, Math.max(0, Math.round(sy)));
-  return (depth.data[(iy * depth.width + ix) * 4] ?? 0) / 255;
+  const maxX = depth.width - 1;
+  const maxY = depth.height - 1;
+  const fx = Math.min(maxX, Math.max(0, sx));
+  const fy = Math.min(maxY, Math.max(0, sy));
+  const x0 = Math.floor(fx);
+  const y0 = Math.floor(fy);
+  const x1 = Math.min(maxX, x0 + 1);
+  const y1 = Math.min(maxY, y0 + 1);
+  const tx = fx - x0;
+  const ty = fy - y0;
+  const at = (x: number, y: number): number => (depth.data[(y * depth.width + x) * 4] ?? 0) / 255;
+  const top = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * tx;
+  const bottom = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * tx;
+  return top + (bottom - top) * ty;
 }
 
 /**
@@ -253,6 +302,49 @@ function buildRelief(
     }
   }
 
+  // Closed rim (hy4 #4). The depth cells mark outside with 0, so the silhouette is exactly the set
+  // of quads with both zero and nonzero corner heights. Those quads get a side wall between the
+  // front surface (aHeight = h) and the back (-h), which closes the step the measurement found
+  // (mean 13-18 of 255, i.e. 5-7% of the puff). Interior holes are skipped by the mean-height
+  // guard, because a hole is surrounded by high values.
+  if (RELIEF_RIM && facing === 'front') {
+    const gridVertices = heights.length;
+    const wall = (k: number): { top: number; bottom: number } => {
+      const x = positions[k * 3]!;
+      const y = positions[k * 3 + 1]!;
+      const u = uvs[k * 2]!;
+      const v = uvs[k * 2 + 1]!;
+      const h = heights[k]!;
+      positions.push(x, y, 0);
+      uvs.push(u, v);
+      heights.push(h);
+      const top = positions.length / 3 - 1;
+      positions.push(x, y, 0);
+      uvs.push(u, v);
+      heights.push(-h);
+      return { top, bottom: positions.length / 3 - 1 };
+    };
+    for (let j = 0; j < ny; j++) {
+      for (let i = 0; i < nx; i++) {
+        const a = j * stride + i;
+        const corners = [a, a + 1, a + stride + 1, a + stride];
+        if (corners.some((k) => k >= gridVertices)) continue;
+        const hs = corners.map((k) => heights[k]!);
+        const lo = Math.min(...hs);
+        const hi = Math.max(...hs);
+        if (lo === hi) continue;
+        const mean = hs.reduce((s, v) => s + v, 0) / hs.length;
+        if (mean > 0.15) continue;
+        const pairs = corners.map(wall);
+        for (let e = 0; e < 4; e++) {
+          const p = pairs[e]!;
+          const q = pairs[(e + 1) % 4]!;
+          indices.push(p.top, q.top, q.bottom, p.top, q.bottom, p.bottom);
+        }
+      }
+    }
+  }
+
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
@@ -274,8 +366,7 @@ function buildRelief(
         })()
       : albedoAtlas;
   const material = new THREE.ShaderMaterial({
-    uniforms: {
-      uAtlas: { value: sampleAtlas },
+    uniforms: {      uAtlas: { value: sampleAtlas },
       // Signed: the front shell puffs toward the camera, the back shell away from it.
       uMaxDepth: { value: sign * maxDepthUnits },
       uRelief: { value: relief },
@@ -285,14 +376,22 @@ function buildRelief(
       uLineWeight: {
         value: Math.max(0, Math.min(1, Number(/[?&]lineweight=([\d.]+)/.exec(typeof location !== 'undefined' ? location.search : '')?.[1] ?? 0))),
       },
+      // hy4's relief shading: derive a normal from the displaced height and light the albedo with it.
+      // Off by default because the shipped rig-detail view was measured unlit (docs/08: a
+      // normal-mapped puff "made the character read as a different drawing"); `?shade=1` turns it on.
+      uShade: {
+        value: /[?&]shade=1/.test(typeof location !== 'undefined' ? location.search : '') ? 1 : 0,
+      },
     },
     vertexShader: `
       attribute float aHeight;
       uniform float uMaxDepth;
       uniform float uRelief;
       varying vec2 vUv;
+      varying float vHeight;
       void main() {
         vUv = uv;
+        vHeight = aHeight;
         vec3 p = position;
         // Displace along the card's own normal by the painted height. This is real geometry, so it
         // is not damped by the view angle: at an oblique view the surface shows its side, which is
@@ -305,6 +404,8 @@ function buildRelief(
       uniform sampler2D uAtlas;
       uniform vec2 uAtlasTexel;
       uniform float uLineWeight;
+      uniform float uShade;
+      varying float vHeight;
       varying vec2 vUv;
       void main() {
         vec4 c = texture2D(uAtlas, vUv);
@@ -333,6 +434,16 @@ function buildRelief(
             }
           }
         }
+        if (uShade > 0.5) {
+          // Screen-space slope of the displaced height gives a normal; a rising height with x tilts
+          // the normal the other way, hence the negation. The 4.0 is a gain that reads on a 0..1
+          // height over a 26-unit card, not a physical unit.
+          vec2 g = vec2(dFdx(vHeight), dFdy(vHeight)) * 4.0;
+          vec3 n = normalize(vec3(-g.x, -g.y, 1.0));
+          vec3 lightDir = normalize(vec3(-0.4, 0.6, 0.7));
+          float diff = clamp(dot(n, lightDir), 0.0, 1.0);
+          c.rgb *= mix(0.72, 1.12, diff);
+        }
         gl_FragColor = c;
       }
     `,
@@ -342,12 +453,16 @@ function buildRelief(
     // authored depth order disagrees with the authored paint order (features/08: the depth axis
     // reads inverted on 60% of layer pairs), so the buffer draws the wrong layer in front. The
     // shipped editor's own frames are flat composites in paint order, so this matches it.
-    depthTest: false,
-    depthWrite: false,
+    //
+    // iceman asked for this to be re-measured rather than rejected on that note, so it is a seam:
+    // `?depthtest=1` turns the buffer on for the relief shells only and leaves the flat path alone.
+    depthTest: RELIEF_DEPTH_TEST,
+    depthWrite: RELIEF_DEPTH_TEST,
     // Both shells use the same winding and the same grid, and the back shell's displacement is
     // negative, so it renders `FrontSide` too. It is the one that has to survive a card turned away
-    // from the camera (a spin mid-animation), so it is double sided.
-    side: facing === 'back' ? THREE.DoubleSide : THREE.FrontSide,
+    // from the camera (a spin mid-animation), so it is double sided. A rim wall is double sided as
+    // well: its outer face is the only surface a side-on camera sees.
+    side: facing === 'back' || RELIEF_RIM ? THREE.DoubleSide : THREE.FrontSide,
   });
 
   return { geometry, material };
@@ -410,10 +525,11 @@ function sideSpec(
   if (!plain || !up || !depthEntry) return null;
   const depth = depthPixels(atlases, depthEntry);
   if (!depth) return null;
-  const maxUnits = Math.min(
-    RELIEF_MAX_UNITS,
-    (side === 0 ? sprite.maxDepthFront : sprite.maxDepthBack) * UNITS_PER_PX,
-  );
+  // Data-driven, no arbitrary ceiling. The shipped `maxDepth` is canvas units (p50 6.70, p90 15.45,
+  // max 22.95 across 376 configs) and Ari's head really is authored at 17.51 units = 1.78 rig units.
+  // The old 1.0 cap cut that by 44% and was the second half of the banded/under-puffed relief; the
+  // relief slider is the user's multiplier on top of the authored value.
+  const maxUnits = (side === 0 ? sprite.maxDepthFront : sprite.maxDepthBack) * UNITS_PER_PX;
   if (!(maxUnits > 0)) return null;
   const upAtlas = upEntry ? (getAtlasTexture(atlases, upEntry.atlasIndex) ?? atlas) : null;
   return { atlas, rect, plain, up, depthRect: depthEntry, depth, maxUnits, upAlbedo: upEntry ?? null, upAtlas };
@@ -453,9 +569,17 @@ export function rebuildSprites(
   // Authored depth spreads differ by an order of magnitude across the cast (Tate 2.4 rig units,
   // Granite 7.9), so one global multiplier either flattens tight rigs or lets wide ones fall apart.
   // Normalise each frame's whole stack to DEPTH_SPREAD_TARGET instead, and let the slider scale that.
+  //
+  // hy4 argued the normalisation is wrong in principle and asked for the authored spread. It is a
+  // seam rather than a silent change because the shipped 3D captures already voted on it: the
+  // `?depthspread=` sweep at the fitted 20 degree lens scores mask IoU 86.2 / 81.3 / 70.0 at yaw
+  // 0/40/64 for boost 1.0, and 84.4 / 81.6 / 61.8 for boost 2.0. Authored is not a small step past
+  // that - it is ~5x for Granite (7.9 units against a 0.8 target) - i.e. squarely in the direction
+  // that already loses 8 points at 64 degrees. Use `?spread=authored` to see it, not as a default.
   const depths = (draw?.sprites ?? []).map((sp) => sp.depth);
   const spread = depths.length ? Math.max(...depths) - Math.min(...depths) : 0;
-  state.depthAutoScale = spread > 1e-3 ? Math.min(1, DEPTH_SPREAD_TARGET / spread) : 1;
+  const authoredSpread = typeof location !== 'undefined' && /[?&]spread=authored/.test(location.search);
+  state.depthAutoScale = authoredSpread || !(spread > 1e-3) ? 1 : Math.min(1, DEPTH_SPREAD_TARGET / spread);
 
   const displacing = options.displace && !showDepthDebug && !!options.index;
 
@@ -591,7 +715,9 @@ export function rebuildSprites(
     const cardQ = options.displace ? sprite.quat3d : sprite.quat;
     const cx = options.displace ? sprite.centerX3d : sprite.centerX;
     const cy = options.displace ? sprite.centerY3d : sprite.centerY;
-    const cz = sprite.depth * state.depthScale * state.depthAutoScale * depthSpreadBoost() + (options.displace ? sprite.offsetZ3d : 0);
+    const cz =
+      DEPTH_SIGN * sprite.depth * DEPTH_SCALE * state.depthScale * state.depthAutoScale * depthSpreadBoost() +
+      (options.displace ? sprite.offsetZ3d : 0);
     // Rig depth runs towards the viewer (core +Z) and the viewport world is Z up, so depth is
     // negative Y: `rigToWorld` is the one conversion between the two.
     entry.mesh.position.copy(rigToWorld(cx, cy, cz));
@@ -607,7 +733,7 @@ export function rebuildSprites(
     // authored stack always wins. Room sits at -31..-9, the bone overlay at 10000+.
     entry.mesh.renderOrder = 1000 + drawIndex * 3 + 2;
     entry.mesh.visible = true;
-    entry.depth = sprite.depth;
+    entry.depth = DEPTH_SIGN * sprite.depth;
     entry.drawIndex = drawIndex;
 
     if (entry.back) {

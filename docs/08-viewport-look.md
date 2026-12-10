@@ -197,21 +197,30 @@ implementation or one screenshot of the game's 3D view at a known zoom.
 
 ## Known gaps
 
-- **Per-frame config selection is ignored.** `configurationList[0]` is always drawn, but
-  `layerFrameDatas` selects configs per frame (`LAYERCONFIGSTATE_SelectedConfig`). Spry's "Blaster"
-  config 0 is "Invisible", so the blaster never appears; Ari's Idle selects the "front on" leg art.
-  `resolveLayerSprite` in `rig.ts` already exists and is unused.
-- **`LAYERCONFIGSTATE_NearestConfig` is unresolved.** It is 98.2% of layer frames; "nearest" is
-  probably angle-based for multi-config layers.
-- **`globalCanvasScale` / `globalCanvasOffsetX/Y/Z` and the per-keyframe override are not applied**
-  (only Spry's `Side B` uses non-identity values).
-- **Back-side pivots are ignored** (`backSideBoneCenterOfRotationFraction*`, different in 35/376
-  configs, only affects side 1).
-- **Out-of-plane pose rotation is deliberately flattened.** Applying the full quaternion and rotating
-  the pivot offset with it made Ari's leg disappear: an 86-degree out-of-plane delta puts the quad
-  edge-on in a flat 2D composite. The shipped 2D canvas is a flat composite, so the projected angle
-  is the right read; tilt and spin belong to the tilted views. This costs a few pixels of wing
-  placement on Lotus (the bake puts the left wing ~10 px inboard).
+- **`LAYERCONFIGSTATE_NearestConfig` is resolved by authored bind orientation, and only one layer
+  needs it.** The rule (plus a 1-degree tie margin for expression configs) changes the drawing where a
+  layer has genuinely distinct orientations and is never explicitly selected: Buster's Head, 6 configs
+  45° apart, which `NearestConfig` is the only path to. Caveat: the rule is not proven - on the 128
+  discriminating explicit-selection frames it agrees 46.1%, and explicit selection is an override, so
+  that is weak evidence either way. The bake across 10 frames improves slightly (mean IoU 88.69 ->
+  88.82%). See `docs/research/IMPLEMENTED.md` and `tools/nearest-config-census.ts`.
+- **`globalCanvasScale` / `globalCanvasOffsetX/Y/Z` and per-keyframe `overrideCanvas*` are parsed but
+  deliberately not applied.** The game's own bake proves they are not a drawing transform: at Spry
+  `Side B` frame 75 the authored override is scale 0.4 / offsetY 240, yet the bake is 42x92 and our
+  unscaled composite matches it at IoU 90.8%.
+- **Back-side pivots** (`backSideBoneCenterOfRotationFraction*`) now select for `side === 1`; they
+  differ in 35/376 configs on 31 layers.
+- **Duplicate rig keyframes** (24 cast-wide, 22 materially different) resolve to the first entry, which
+  is the closer of the pair against the bake; pinned by `packages/core/test/selection.test.ts`. Which
+  entry the game draws on Katsuro `Walk` 99-117 still needs one capture.
+- **Out-of-plane pose rotation is deliberately flattened.** The extraction has two defensible
+  readings in `layerPlanarDegrees`; the projected-axis variant drops Ari Idle@0 mask IoU from 86.7%
+  to 70.3%, so the in-plane quaternion component stays the default. Foreshortening the quad by a
+  Jacobian is untested against the bake. Applying the full quaternion and rotating the pivot offset
+  with it made Ari's leg disappear: an 86-degree out-of-plane delta puts the quad edge-on in a flat
+  2D composite. The shipped 2D canvas is a flat composite, so the projected angle is the right read;
+  tilt and spin belong to the tilted views. This costs a few pixels of wing placement on Lotus (the
+  bake puts the left wing ~10 px inboard).
 
 ## Refitting
 
