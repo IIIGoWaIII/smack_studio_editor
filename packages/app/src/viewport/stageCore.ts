@@ -98,6 +98,8 @@ export interface StageState {
   depthAutoScale: number;
   /** Hue rotation applied to the room's grid colours, in degrees. */
   gridHue: number;
+  /** Depth-debug view is active (set by rebuildSprites): skip the art outline pass and map depth. */
+  depthDebug: boolean;
   dragging: null | { kind: 'pan' | 'orbit'; x: number; y: number; button: number };
   pointerDown: { x: number; y: number } | null;
   render: () => void;
@@ -121,6 +123,13 @@ const BG = 0x11161d;
 /** The art canvas: 256 px across 26 rig units (features/14). */
 const CANVAS_PX = 256;
 const CANVAS_UNITS = 26;
+/** Depth view window, in rig units relative to the orbit target (the character centre plane):
+ *  surfaces 1.1 units in front of the target or closer clip white, and surfaces 0.4 units behind
+ *  the target or farther clip black. Fitted to the shipped front depth capture - the head and hair
+ *  clip to their flat white, the torso keeps a dark gradient, and the legs stay readable instead of
+ *  vanishing into solid black. */
+const DEPTH_DEBUG_NEAR = 1.1;
+const DEPTH_DEBUG_FAR = -0.4;
 
 /**
  * Rig space vs viewport world.
@@ -655,6 +664,7 @@ export function createStage(host: HTMLDivElement): StageState {
       // used to vanish: the four neighbour samples returned the centre texel.
       screenTexel: { value: new THREE.Vector2(1 / PIXEL_SIZE, 1 / PIXEL_SIZE) },
       outlineColor: { value: new THREE.Color(0x0b0f14) },
+      outlineOn: { value: 1 },
       // Sprite grade. The shipped character material (M_CharacterSprite_MultiAtlas) carries
       // ColorTransformRow1..3, which dims and cools the art towards the room while leaving the
       // black line work untouched. Ours was passthrough, so the sprite read as clip art pasted
@@ -674,12 +684,14 @@ export function createStage(host: HTMLDivElement): StageState {
       uniform sampler2D tDiffuse;
       uniform vec2 screenTexel;
       uniform vec3 outlineColor;
+      uniform float outlineOn;
       uniform vec3 grade;
       uniform vec3 gradeLift;
       varying vec2 vUv;
       void main() {
         vec4 c = texture2D(tDiffuse, vUv);
         if (c.a < 0.5) {
+          if (outlineOn < 0.5) discard;
           vec4 a1 = texture2D(tDiffuse, vUv + vec2(screenTexel.x, 0.0));
           vec4 a2 = texture2D(tDiffuse, vUv - vec2(screenTexel.x, 0.0));
           vec4 a3 = texture2D(tDiffuse, vUv + vec2(0.0, screenTexel.y));
@@ -714,6 +726,11 @@ export function createStage(host: HTMLDivElement): StageState {
     stencilBuffer: false,
   });
   const quantScene = new THREE.Scene();
+  const OUTLINE_ON = /[?&]outline=outside/.test(typeof location !== 'undefined' ? location.search : '')
+    ? 1
+    : /[?&]outline=none/.test(typeof location !== 'undefined' ? location.search : '')
+      ? 0
+      : 2;
   const quantMat = new THREE.ShaderMaterial({
     uniforms: {
       tDiffuse: { value: quantTarget.texture },
@@ -743,13 +760,7 @@ export function createStage(host: HTMLDivElement): StageState {
         // thinner ring): the extra dark pixels the count wants are pixels the reference has bright, so at
         // oblique angles its darkness is interior line work, not silhouette edge, and a screen-space ring
         // can only reach the edge. `?outline=`, `?ringcurve=` and `?ringdensity=` keep every variant scoreable.
-      outlineOn: {
-        value: /[?&]outline=outside/.test(typeof location !== 'undefined' ? location.search : '')
-          ? 1
-          : /[?&]outline=none/.test(typeof location !== 'undefined' ? location.search : '')
-            ? 0
-            : 2,
-      },
+      outlineOn: { value: OUTLINE_ON },
       // Ring density: 5/6 of the ring pixels at the front, rising to all of them by 40 degrees of orbit,
       // where the compressed art needs the full ring. `?outline=none|outside` pin the mode and
       // `?ringdensity=N` pins the density, so every variant stays scoreable.
@@ -892,12 +903,35 @@ export function createStage(host: HTMLDivElement): StageState {
     depthScale: 1,
     depthAutoScale: 1,
     gridHue: 92,
+    depthDebug: false,
     dragging: null,
     pointerDown: null,
     render: () => {
       syncCamera(state);
-      updateBoneBlades(state, activeCamera(state));
+      const activeCam = activeCamera(state);
+      updateBoneBlades(state, activeCam);
       const params = typeof location !== 'undefined' ? location.search : '';
+      // Depth view is a view-space depth map: white near the camera, black far, clamped around the
+      // orbit target (the character's centre plane). Every debug shell shares the same window.
+      if (state.depthDebug) {
+        activeCam.updateMatrixWorld();
+        const targetView = state.orbit.target.clone().applyMatrix4(activeCam.matrixWorldInverse);
+        const targetDepth = -targetView.z;
+        for (const e of state.sprites.values()) {
+          for (const mesh of [e.mesh, e.back]) {
+            if (!mesh) continue;
+            const u = (mesh.material as THREE.ShaderMaterial).uniforms;
+            if (u?.uDepthDebug && u.uDepthDebug.value > 0.5) {
+              u.uDepthNear!.value = targetDepth - DEPTH_DEBUG_NEAR;
+              u.uDepthFar!.value = targetDepth - DEPTH_DEBUG_FAR;
+            }
+          }
+        }
+      }
+      // The depth view is a diagnostic render of the posed geometry, not the pixel-art composite:
+      // the dark outline ring would otherwise trace every layer boundary and break the depth image.
+      (quantQuad.material as THREE.ShaderMaterial).uniforms.outlineOn!.value = state.depthDebug ? 0 : OUTLINE_ON;
+      (screenQuad.material as THREE.ShaderMaterial).uniforms.outlineOn!.value = state.depthDebug ? 0 : 1;
       // Calibration view (?bare=1): the composited rig alone on the flat clear colour, so its
       // silhouette can be measured exactly instead of guessed from a colour mask over the room.
       const bare = params.includes('bare');
@@ -976,8 +1010,14 @@ export function createStage(host: HTMLDivElement): StageState {
 
         // Overlays last, at device resolution: bones and axes are vector gizmos, not art.
         for (const obj of overlays) obj.visible = !bare;
+        boneRoot.visible = !bare && bonesWere;
         axes.visible = !bare && bonesWere;
         renderer.render(scene, activeCamera(state));
+        // Restore the caller's bone choice before returning. Without this, the next orbit render
+        // runs updateBoneBlades while boneRoot is still true, so the blades reappear after the
+        // bones checkbox was switched off.
+        boneRoot.visible = !bare && bonesWere;
+        axes.visible = !bare && bonesWere;
         spriteRoot.visible = spritesWereVisible;
         return;
       }
@@ -1017,6 +1057,7 @@ export function createStage(host: HTMLDivElement): StageState {
       // rig target has alpha, so drawing them first hid every marker that fell on the character.
       for (const obj of room) obj.visible = false;
       for (const obj of overlays) obj.visible = !bare;
+      boneRoot.visible = !bare && bonesWere;
       axes.visible = !bare && bonesWere;
       renderer.render(scene, state.ortho);
 
@@ -1305,13 +1346,13 @@ export function applyGridHue(state: StageState, degrees: number): void {
   }
 }
 
-/** Layer order for the tilted views: `stack` is the authored paint order, `depth` sorts by the
- *  layer draw-order key (depthOffset first, bone z as the tie-break), `depthneg` the same flipped.
- *  The shipped editor sorts its layer actors by depth, so this is the switch that says which one its
- *  3D capture matches. */
+/** Layer order for the tilted views: `depth` sorts by the layer draw-order key (depthOffset first,
+ *  bone z as the tie-break), which is what the shipped editor's per-actor sorting uses; `stack` is
+ *  the authored paint order and `depthneg` the depth key flipped. `?sort=stack` keeps the old
+ *  authored-stack override for A/B measurement. */
 function sortMode(): 'stack' | 'depth' | 'depthneg' {
   const m = typeof location !== 'undefined' ? /[?&]sort=(stack|depth|depthneg)/.exec(location.search) : null;
-  return (m?.[1] as 'stack' | 'depth' | 'depthneg' | undefined) ?? 'stack';
+  return (m?.[1] as 'stack' | 'depth' | 'depthneg' | undefined) ?? 'depth';
 }
 
 function orderSpriteLayers(state: StageState, cam: THREE.Camera): void {

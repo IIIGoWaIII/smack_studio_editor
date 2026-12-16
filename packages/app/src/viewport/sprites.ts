@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { FrameDraw, TextureEntry, TextureIndex } from '@smack/core';
-import { textureName } from '@smack/core';
+import { compareLayerDrawOrder, textureName } from '@smack/core';
 import { RIG_TO_WORLD, rigToWorld, textureKey } from './stageCore';
 import type { StageState } from './stageCore';
 
@@ -32,6 +32,11 @@ const ALBEDO_UP = typeof location === 'undefined' || !/[?&]albedo=plain/.test(lo
  *  allowed orbit. Authored spreads run from 2.4 (Tate) to 7.9 (Granite) units, so each frame is
  *  normalised to this instead of multiplying everything by one global constant. */
 const DEPTH_SPREAD_TARGET = 0.8;
+
+/** Peak luminance of the depth-debug view before the art grade. The shipped depth captures clip the
+ *  character to rgb(216,224,224) while their bone gizmos reach rgb(240,248,248); with the viewport's
+ *  existing grade, 0.887 lands on the same clipped tint instead of glowing pure white. */
+const DEPTH_DEBUG_MAX = 0.887;
 
 /** Relief shells take part in the depth buffer instead of pure painter order. Off by default - the
  *  measured cost is documented at the material - and `?depthtest=1` turns it on for re-measurement. */
@@ -251,6 +256,7 @@ function buildRelief(
   facing: 'front' | 'back',
   upAlbedo: TextureEntry | null,
   upAtlas: THREE.Texture | null,
+  depthDebug = false,
 ): { geometry: THREE.BufferGeometry; material: THREE.ShaderMaterial } {
   const x0 = Math.max(0, Math.floor(plain.x0));
   const y0 = Math.max(0, Math.floor(plain.y0));
@@ -369,7 +375,12 @@ function buildRelief(
     uniforms: {      uAtlas: { value: sampleAtlas },
       // Signed: the front shell puffs toward the camera, the back shell away from it.
       uMaxDepth: { value: sign * maxDepthUnits },
-      uRelief: { value: relief },
+      // The depth view is a visualisation of the authored relief, so it always shows the physical
+      // displacement instead of inheriting the art view's relief multiplier (default 0).
+      uRelief: { value: depthDebug ? 1 : relief },
+      uDepthDebug: { value: depthDebug ? 1 : 0 },
+      uDepthNear: { value: 0 },
+      uDepthFar: { value: 1 },
       // One atlas texel, for the interior-line-weight tap. `?lineweight=` sets how far a pixel adjacent
       // to the art's own dark line work is pulled towards it (0 disables).
       uAtlasTexel: { value: new THREE.Vector2(1 / albedoSize.w, 1 / albedoSize.h) },
@@ -389,6 +400,7 @@ function buildRelief(
       uniform float uRelief;
       varying vec2 vUv;
       varying float vHeight;
+      varying float vViewDepth;
       void main() {
         vUv = uv;
         vHeight = aHeight;
@@ -397,7 +409,9 @@ function buildRelief(
         // is not damped by the view angle: at an oblique view the surface shows its side, which is
         // the point of a displaced mesh.
         p.z += aHeight * uMaxDepth * uRelief;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+        vec4 view = modelViewMatrix * vec4(p, 1.0);
+        vViewDepth = -view.z;
+        gl_Position = projectionMatrix * view;
       }
     `,
     fragmentShader: `
@@ -405,7 +419,12 @@ function buildRelief(
       uniform vec2 uAtlasTexel;
       uniform float uLineWeight;
       uniform float uShade;
+      uniform float uMaxDepth;
+      uniform float uDepthDebug;
+      uniform float uDepthNear;
+      uniform float uDepthFar;
       varying float vHeight;
+      varying float vViewDepth;
       varying vec2 vUv;
       void main() {
         vec4 c = texture2D(uAtlas, vUv);
@@ -413,6 +432,12 @@ function buildRelief(
         // shipped rig-detail view shows the drawn pixels unchanged at every angle (Unlit + the
         // dynamic outline), which is also what makes the 3D view read as the same art as 2D.
         if (c.a < 0.5) discard;
+        if (uDepthDebug > 0.5) {
+          // Grayscale view-depth: near surfaces white, far surfaces black, clamped at the ends.
+          float t = clamp((vViewDepth - uDepthNear) / (uDepthFar - uDepthNear), 0.0, 1.0);
+          gl_FragColor = vec4(vec3(${DEPTH_DEBUG_MAX.toFixed(3)} * (1.0 - t)), 1.0);
+          return;
+        }
         // Interior line weight. Measured against the shipped capture, the dark-pixel count we miss at
         // oblique angles sits *inside* the silhouette, not at its edge: a screen-space ring can only
         // reach the edge, and adding it there raises the count while lowering the overlap. This thickens
@@ -586,14 +611,18 @@ export function rebuildSprites(
   const authoredSpread = typeof location !== 'undefined' && /[?&]spread=authored/.test(location.search);
   state.depthAutoScale = authoredSpread || !(reference > 1e-3) ? 1 : Math.min(1, DEPTH_SPREAD_TARGET / reference);
 
+  state.depthDebug = showDepthDebug;
   const displacing = options.displace && !showDepthDebug && !!options.index;
+  // The depth view also builds shells in 2D: it visualises each layer's posed 3D surface depth
+  // (with the authored relief displacement), not the flat albedo card.
+  const shellEligible = (options.displace || showDepthDebug) && !!options.index;
 
   for (let drawIndex = 0; drawIndex < (draw?.sprites.length ?? 0); drawIndex++) {
     const sprite = draw!.sprites[drawIndex]!;
     const atlas = getAtlasTexture(atlases, sprite.atlasIndex);
     if (!atlas) continue;
-    const front = displacing ? sideSpec(sprite, atlases, options.index!, 0) : null;
-    const back = displacing ? sideSpec(sprite, atlases, options.index!, 1) : null;
+    const front = shellEligible ? sideSpec(sprite, atlases, options.index!, 0) : null;
+    const back = options.displace && shellEligible ? sideSpec(sprite, atlases, options.index!, 1) : null;
     const key = [
       displacing && front ? 'relief' : 'flat',
       `${sprite.width.toFixed(4)}x${sprite.height.toFixed(4)}`,
@@ -641,7 +670,45 @@ export function rebuildSprites(
       entry.mesh.geometry.dispose();
       (entry.mesh.material as THREE.Material).dispose();
 
-      if (displacing && front) {
+      if (showDepthDebug && front) {
+        const shell = buildRelief(
+          sprite,
+          front.atlas,
+          front.rect,
+          front.plain,
+          front.up,
+          front.depth,
+          front.maxUnits,
+          options.relief,
+          'front',
+          front.upAlbedo,
+          front.upAtlas,
+          true,
+        );
+        entry.mesh.geometry = shell.geometry;
+        entry.mesh.material = shell.material;
+        entry.displaced = true;
+        if (options.displace && back) {
+          const backShell = buildRelief(
+            sprite,
+            back.atlas,
+            back.rect,
+            back.plain,
+            back.up,
+            back.depth,
+            back.maxUnits,
+            options.relief,
+            'back',
+            back.upAlbedo,
+            back.upAtlas,
+            true,
+          );
+          const backMesh = new THREE.Mesh(backShell.geometry, backShell.material);
+          backMesh.userData.layerId = sprite.layerId;
+          state.spriteRoot.add(backMesh);
+          entry.back = backMesh;
+        }
+      } else if (displacing && front) {
         const shell = buildRelief(
           sprite,
           front.atlas,
@@ -694,22 +761,13 @@ export function rebuildSprites(
     // with no `.color`.
     const mat = entry.mesh.material as THREE.MeshBasicMaterial;
     if (mat instanceof THREE.MeshBasicMaterial) {
-      if (showDepthDebug) {
-        // Tint the art rather than filling the cell: the map carries the silhouette, and
-        // dropping it painted 12 overlapping 26-unit quads over the whole viewport. The tint shows
-        // bone z, the only term that moves a layer along the view axis.
-        if (mat.map !== atlas) mat.map = atlas;
-        mat.transparent = false;
-        mat.color.setHSL(Math.max(0, Math.min(1, (sprite.spatialDepth + 3) / 6)), 0.85, 0.55);
-        mat.alphaTest = 0.5;
-        mat.opacity = 1;
-      } else {
-        if (mat.map !== atlas) mat.map = atlas;
-        mat.transparent = false;
-        mat.color.setRGB(1, 1, 1);
-        mat.alphaTest = 0.5;
-        mat.opacity = 1;
-      }
+      if (mat.map !== atlas) mat.map = atlas;
+      mat.transparent = false;
+      // In the depth view a flat card means the layer has no authored depth (no depth cell or
+      // maxDepth 0), so its height is zero: black over the albedo alpha silhouette.
+      mat.color.setRGB(showDepthDebug ? 0 : 1, showDepthDebug ? 0 : 1, showDepthDebug ? 0 : 1);
+      mat.alphaTest = 0.5;
+      mat.opacity = 1;
       mat.needsUpdate = true;
     }
 
@@ -752,6 +810,23 @@ export function rebuildSprites(
       entry.back.visible = true;
     }
   }
+
+  if (showDepthDebug) {
+    // The flat debug view has no orderSpriteLayers pass, so apply the same depth key order there:
+    // layers with a smaller depthOffset (Ari's head -96.3 vs hair -8.73) draw in front of the stack.
+    // Stable sort keeps the authored stack as the tie-break for layers at equal depth.
+    const ordered = [...state.sprites.values()].sort((a, b) =>
+      compareLayerDrawOrder(
+        { spatial: a.spatialDepth, bias: a.depthBias },
+        { spatial: b.spatialDepth, bias: b.depthBias },
+      ),
+    );
+    for (let i = 0; i < ordered.length; i++) {
+      const entry = ordered[i]!;
+      entry.mesh.renderOrder = 1000 + i * 3 + 2;
+      if (entry.back) entry.back.renderOrder = entry.mesh.renderOrder - 2;
+    }
+  }
 }
 
 /** Live relief multiplier for every shell, so the slider does not rebuild geometry. */
@@ -760,7 +835,10 @@ export function applyRelief(state: StageState, relief: number): void {
     for (const mesh of [entry.mesh, entry.back]) {
       if (!mesh) continue;
       const mat = mesh.material as THREE.ShaderMaterial;
-      if (mat.uniforms?.uRelief) mat.uniforms.uRelief.value = relief;
+      // Depth-debug shells hold uRelief at 1 (the authored physical puff), not the art slider.
+      if (mat.uniforms?.uRelief && !(mat.uniforms.uDepthDebug?.value > 0.5)) {
+        mat.uniforms.uRelief.value = relief;
+      }
     }
   }
 }

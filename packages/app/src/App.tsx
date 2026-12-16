@@ -931,7 +931,7 @@ export function App() {
               <label className="check" title="Show the bone skeleton; click a bone to select it">
                 <input type="checkbox" checked={showBones} onChange={(e) => setShowBones(e.target.checked)} /> bones
               </label>
-              <label className="check" title="Colour each layer by its bone z, the only term that moves it along the view axis">
+              <label className="check" title="Grayscale depth view of the posed 3D surfaces: near the camera is white, far is black (clamped), as in Smack Studio's depth captures">
                 <input type="checkbox" checked={showDepth} onChange={(e) => setShowDepth(e.target.checked)} /> depth
               </label>
             </div>
