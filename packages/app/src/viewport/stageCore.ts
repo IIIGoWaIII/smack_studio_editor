@@ -1380,11 +1380,22 @@ function orderSpriteLayers(state: StageState, cam: THREE.Camera): void {
     const entry = list[i]!;
     entry.mesh.renderOrder = 100 + i * 2 + 1;
     if (entry.back) {
-      entry.back.renderOrder = 100 + i * 2;
       normal.set(0, 0, 1).applyQuaternion(entry.mesh.quaternion);
       const frontFacing = normal.dot(camDir) < 0;
-      entry.mesh.visible = frontFacing;
-      entry.back.visible = !frontFacing;
+      const mat = entry.mesh.material as THREE.ShaderMaterial;
+      const reliefActive = state.depthDebug || (mat.uniforms?.uRelief?.value ?? 0) > 1e-4;
+      if (reliefActive) {
+        // Draw both halves of a puffed layer at once so orbiting edge-on shows the full symmetric
+        // volume instead of hiding the far half behind z = 0. Paint the farther shell first.
+        entry.mesh.visible = true;
+        entry.back.visible = true;
+        entry.back.renderOrder = frontFacing ? 100 + i * 2 : 100 + i * 2 + 1;
+        entry.mesh.renderOrder = frontFacing ? 100 + i * 2 + 1 : 100 + i * 2;
+      } else {
+        entry.back.renderOrder = 100 + i * 2;
+        entry.mesh.visible = frontFacing;
+        entry.back.visible = !frontFacing;
+      }
       entry.back.position.copy(entry.mesh.position);
       entry.back.quaternion.copy(entry.mesh.quaternion);
     } else {

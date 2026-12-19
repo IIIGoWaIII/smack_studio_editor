@@ -230,6 +230,14 @@ function sampleDepth(depth: ImageData, plain: CellBox, up: CellBox, px: number, 
   return top + (bottom - top) * ty;
 }
 
+/** Sample whether an atlas cell texel is opaque (alpha >= 128), clamped to the cell. */
+function isOpaqueAt(pixels: ImageData | null, px: number, py: number): boolean {
+  if (!pixels) return false;
+  const x = Math.min(pixels.width - 1, Math.max(0, Math.floor(px)));
+  const y = Math.min(pixels.height - 1, Math.max(0, Math.floor(py)));
+  return (pixels.data[(y * pixels.width + x) * 4 + 3] ?? 0) >= 128;
+}
+
 /**
  * One displaced shell of a layer: a grid over the art bbox whose vertices carry the depth map as a
  * normalized height, exactly the shipped path (`WorldPositionOffset` / `MaxDisplacement`,
@@ -257,6 +265,8 @@ function buildRelief(
   upAlbedo: TextureEntry | null,
   upAtlas: THREE.Texture | null,
   depthDebug = false,
+  depthShade = 0.5,
+  albedoPixels: ImageData | null = null,
 ): { geometry: THREE.BufferGeometry; material: THREE.ShaderMaterial } {
   const x0 = Math.max(0, Math.floor(plain.x0));
   const y0 = Math.max(0, Math.floor(plain.y0));
@@ -304,49 +314,87 @@ function buildRelief(
   for (let j = 0; j < ny; j++) {
     for (let i = 0; i < nx; i++) {
       const a = j * stride + i;
-      indices.push(a, a + stride, a + 1, a + 1, a + stride, a + stride + 1);
+      if (facing === 'back') {
+        // Flip winding on the back shell so its outward normal points -Z, matching the front
+        // shell's +Z normal and forming a closed puffed volume when both shells are drawn.
+        indices.push(a, a + 1, a + stride, a + 1, a + stride + 1, a + stride);
+      } else {
+        indices.push(a, a + stride, a + 1, a + 1, a + stride, a + stride + 1);
+      }
     }
   }
 
-  // Closed rim (hy4 #4). The depth cells mark outside with 0, so the silhouette is exactly the set
-  // of quads with both zero and nonzero corner heights. Those quads get a side wall between the
-  // front surface (aHeight = h) and the back (-h), which closes the step the measurement found
-  // (mean 13-18 of 255, i.e. 5-7% of the puff). Interior holes are skipped by the mean-height
-  // guard, because a hole is surrounded by high values.
-  if (RELIEF_RIM && facing === 'front') {
-    const gridVertices = heights.length;
-    const wall = (k: number): { top: number; bottom: number } => {
-      const x = positions[k * 3]!;
-      const y = positions[k * 3 + 1]!;
-      const u = uvs[k * 2]!;
-      const v = uvs[k * 2 + 1]!;
-      const h = heights[k]!;
-      positions.push(x, y, 0);
-      uvs.push(u, v);
-      heights.push(h);
-      const top = positions.length / 3 - 1;
-      positions.push(x, y, 0);
-      uvs.push(u, v);
-      heights.push(-h);
-      return { top, bottom: positions.length / 3 - 1 };
-    };
+  // Closed rim along the opaque silhouette: each shell drops a skirt from its own height down to
+  // z = 0 on every boundary edge of the rendered alpha mask. Both front and back skirts meet cleanly
+  // at z = 0 even when front/back maxDepth or depth maps differ, closing the edge-on seam without
+  // extra coupling between the two shells.
+  if (albedoPixels) {
+    const solid = new Uint8Array(nx * ny);
     for (let j = 0; j < ny; j++) {
+      const py = y0 + (j + 0.5) * dy;
       for (let i = 0; i < nx; i++) {
-        const a = j * stride + i;
-        const corners = [a, a + 1, a + stride + 1, a + stride];
-        if (corners.some((k) => k >= gridVertices)) continue;
-        const hs = corners.map((k) => heights[k]!);
-        const lo = Math.min(...hs);
-        const hi = Math.max(...hs);
-        if (lo === hi) continue;
-        const mean = hs.reduce((s, v) => s + v, 0) / hs.length;
-        if (mean > 0.15) continue;
-        const pairs = corners.map(wall);
-        for (let e = 0; e < 4; e++) {
-          const p = pairs[e]!;
-          const q = pairs[(e + 1) % 4]!;
-          indices.push(p.top, q.top, q.bottom, p.top, q.bottom, p.bottom);
+        const px = x0 + (i + 0.5) * dx;
+        if (useUp && upAlbedo) {
+          const ux = up.x0 + ((px - plain.x0) / Math.max(1e-6, plain.w)) * up.w;
+          const uy = up.y0 + ((py - plain.y0) / Math.max(1e-6, plain.h)) * up.h;
+          solid[j * nx + i] = isOpaqueAt(albedoPixels, ux, uy) ? 1 : 0;
+        } else {
+          solid[j * nx + i] = isOpaqueAt(albedoPixels, px, py) ? 1 : 0;
         }
+      }
+    }
+    const emitSkirt = (k0: number, k1: number, u: number, v: number): void => {
+      const h0 = heights[k0]!;
+      const h1 = heights[k1]!;
+      if (h0 <= 1e-4 && h1 <= 1e-4) return;
+      const base = positions.length / 3;
+      for (const [k, h] of [
+        [k0, h0],
+        [k1, h1],
+        [k0, 0],
+        [k1, 0],
+      ] as const) {
+        positions.push(positions[k * 3]!, positions[k * 3 + 1]!, 0);
+        uvs.push(u, v);
+        heights.push(h);
+      }
+      const pTop = base;
+      const qTop = base + 1;
+      const pBot = base + 2;
+      const qBot = base + 3;
+      if (facing === 'back') {
+        indices.push(pTop, qTop, pBot, qTop, qBot, pBot);
+      } else {
+        indices.push(pTop, pBot, qTop, qTop, pBot, qBot);
+      }
+    };
+    const isSolid = (i: number, j: number): boolean =>
+      i >= 0 && i < nx && j >= 0 && j < ny && solid[j * nx + i] === 1;
+    for (let j = 0; j < ny; j++) {
+      const cy = y0 + (j + 0.5) * dy;
+      for (let i = 0; i < nx; i++) {
+        if (solid[j * nx + i] !== 1) continue;
+        const cx = x0 + (i + 0.5) * dx;
+        let u: number;
+        let v: number;
+        if (useUp && upAlbedo) {
+          const ux = up.x0 + ((cx - plain.x0) / Math.max(1e-6, plain.w)) * up.w;
+          const uy = up.y0 + ((cy - plain.y0) / Math.max(1e-6, plain.h)) * up.h;
+          u = (albedoRect.x + ux) / albedoSize.w;
+          v = (albedoRect.y + uy) / albedoSize.h;
+        } else {
+          u = (albedoRect.x + cx) / albedoSize.w;
+          v = (albedoRect.y + cy) / albedoSize.h;
+        }
+        const tl = j * stride + i;
+        const tr = tl + 1;
+        const bl = tl + stride;
+        const br = bl + 1;
+        // Walk each boundary edge CCW in XY (+X right, +Y up) so skirt normals point outward.
+        if (!isSolid(i, j + 1)) emitSkirt(bl, br, u, v); // bottom edge
+        if (!isSolid(i + 1, j)) emitSkirt(br, tr, u, v); // right edge
+        if (!isSolid(i, j - 1)) emitSkirt(tr, tl, u, v); // top edge
+        if (!isSolid(i - 1, j)) emitSkirt(tl, bl, u, v); // left edge
       }
     }
   }
@@ -371,6 +419,10 @@ function buildRelief(
           return clone;
         })()
       : albedoAtlas;
+  // Depth buffer is on for the depth-debug view so intersecting puffed volumes resolve by true Z;
+  // art mode keeps painter order by default (`?depthtest=1` opts in) so hips/torsos never poke
+  // through arms at yaw = 0.
+  const useDepthBuffer = depthDebug || RELIEF_DEPTH_TEST;
   const material = new THREE.ShaderMaterial({
     uniforms: {      uAtlas: { value: sampleAtlas },
       // Signed: the front shell puffs toward the camera, the back shell away from it.
@@ -379,6 +431,7 @@ function buildRelief(
       // displacement instead of inheriting the art view's relief multiplier (default 0).
       uRelief: { value: depthDebug ? 1 : relief },
       uDepthDebug: { value: depthDebug ? 1 : 0 },
+      uDepthShade: { value: depthShade },
       uDepthNear: { value: 0 },
       uDepthFar: { value: 1 },
       // One atlas texel, for the interior-line-weight tap. `?lineweight=` sets how far a pixel adjacent
@@ -421,6 +474,7 @@ function buildRelief(
       uniform float uShade;
       uniform float uMaxDepth;
       uniform float uDepthDebug;
+      uniform float uDepthShade;
       uniform float uDepthNear;
       uniform float uDepthFar;
       varying float vHeight;
@@ -433,9 +487,11 @@ function buildRelief(
         // dynamic outline), which is also what makes the 3D view read as the same art as 2D.
         if (c.a < 0.5) discard;
         if (uDepthDebug > 0.5) {
-          // Grayscale view-depth: near surfaces white, far surfaces black, clamped at the ends.
-          float t = clamp((vViewDepth - uDepthNear) / (uDepthFar - uDepthNear), 0.0, 1.0);
-          gl_FragColor = vec4(vec3(${DEPTH_DEBUG_MAX.toFixed(3)} * (1.0 - t)), 1.0);
+          // Camera-independent rig-depth shading: matches Smack Studio's depth captures where the
+          // head/hair stay bright white and far limbs stay dark from every orbit angle, with a
+          // subtle puff variation so the 3D relief reads on mid-depth layers.
+          float shade = clamp(uDepthShade + (vHeight - 0.35) * 0.16, 0.0, 1.0);
+          gl_FragColor = vec4(vec3(${DEPTH_DEBUG_MAX.toFixed(3)} * shade), 1.0);
           return;
         }
         // Interior line weight. Measured against the shipped capture, the dark-pixel count we miss at
@@ -481,16 +537,44 @@ function buildRelief(
     //
     // iceman asked for this to be re-measured rather than rejected on that note, so it is a seam:
     // `?depthtest=1` turns the buffer on for the relief shells only and leaves the flat path alone.
-    depthTest: RELIEF_DEPTH_TEST,
-    depthWrite: RELIEF_DEPTH_TEST,
-    // Both shells use the same winding and the same grid, and the back shell's displacement is
-    // negative, so it renders `FrontSide` too. It is the one that has to survive a card turned away
-    // from the camera (a spin mid-animation), so it is double sided. A rim wall is double sided as
-    // well: its outer face is the only surface a side-on camera sees.
-    side: facing === 'back' || RELIEF_RIM ? THREE.DoubleSide : THREE.FrontSide,
+    depthTest: useDepthBuffer,
+    depthWrite: useDepthBuffer,
+    // Both shells now have outward-facing winding (front +Z, back -Z), so FrontSide renders the
+    // camera-facing half of both domes simultaneously when viewed edge-on without exposing back
+    // faces or z-fighting. A rim wall stays double sided so its outer face shows from any angle.
+    side: RELIEF_RIM ? THREE.DoubleSide : THREE.FrontSide,
   });
 
   return { geometry, material };
+}
+
+function makeFlatDepthMaterial(atlas: THREE.Texture, shade: number, depthTest: boolean): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uAtlas: { value: atlas },
+      uShade: { value: shade },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D uAtlas;
+      uniform float uShade;
+      varying vec2 vUv;
+      void main() {
+        if (texture2D(uAtlas, vUv).a < 0.5) discard;
+        gl_FragColor = vec4(vec3(uShade), 1.0);
+      }
+    `,
+    transparent: false,
+    depthTest,
+    depthWrite: depthTest,
+    side: THREE.DoubleSide,
+  });
 }
 
 function makeFlatMaterial(atlas: THREE.Texture): THREE.MeshBasicMaterial {
@@ -524,6 +608,8 @@ interface SideSpec {
   /** The _scaledUp_ albedo, at the higher-resolution framing the depth maps are authored on. */
   upAlbedo: TextureEntry | null;
   upAtlas: THREE.Texture | null;
+  /** Decoded pixels of the albedo rect used by the 3D shell, for building the closed silhouette rim. */
+  albedoPixels: ImageData | null;
 }
 
 /** Everything one side of a layer needs to become a relief shell, or null when the layer has
@@ -557,7 +643,9 @@ function sideSpec(
   const maxUnits = (side === 0 ? sprite.maxDepthFront : sprite.maxDepthBack) * UNITS_PER_PX;
   if (!(maxUnits > 0)) return null;
   const upAtlas = upEntry ? (getAtlasTexture(atlases, upEntry.atlasIndex) ?? atlas) : null;
-  return { atlas, rect, plain, up, depthRect: depthEntry, depth, maxUnits, upAlbedo: upEntry ?? null, upAtlas };
+  const albedoForShell = ALBEDO_UP && upEntry ? upEntry : rect;
+  const albedoPixels = cellPixels(atlases, albedoForShell);
+  return { atlas, rect, plain, up, depthRect: depthEntry, depth, maxUnits, upAlbedo: upEntry ?? null, upAtlas, albedoPixels };
 }
 
 function disposeMesh(mesh: THREE.Mesh): void {
@@ -617,12 +705,25 @@ export function rebuildSprites(
   // (with the authored relief displacement), not the flat albedo card.
   const shellEligible = (options.displace || showDepthDebug) && !!options.index;
 
+  const hasAnyBias = (draw?.sprites ?? []).some((sp) => Math.abs(sp.depthBias) > 1e-3);
+  const depthShadeFor = (sp: SpriteLike): number => {
+    if (hasAnyBias) {
+      // Negative depthOffset draws closest (Ari head -96.3, hair -8.74 -> white; torso 0 -> dark
+      // grey; lleg +32.64 -> black).
+      return Math.max(0, Math.min(1, (-sp.depthBias + 1.5) / 10.0));
+    }
+    // Characters that author bone z instead of depthOffset (e.g. Granite).
+    const half = Math.max(0.5, reference / 2);
+    return Math.max(0, Math.min(1, (DEPTH_SIGN * sp.spatialDepth + half) / (half * 2)));
+  };
+
   for (let drawIndex = 0; drawIndex < (draw?.sprites.length ?? 0); drawIndex++) {
     const sprite = draw!.sprites[drawIndex]!;
     const atlas = getAtlasTexture(atlases, sprite.atlasIndex);
     if (!atlas) continue;
     const front = shellEligible ? sideSpec(sprite, atlases, options.index!, 0) : null;
     const back = options.displace && shellEligible ? sideSpec(sprite, atlases, options.index!, 1) : null;
+    const depthShade = depthShadeFor(sprite);
     const key = [
       displacing && front ? 'relief' : 'flat',
       `${sprite.width.toFixed(4)}x${sprite.height.toFixed(4)}`,
@@ -684,6 +785,8 @@ export function rebuildSprites(
           front.upAlbedo,
           front.upAtlas,
           true,
+          depthShade,
+          front.albedoPixels,
         );
         entry.mesh.geometry = shell.geometry;
         entry.mesh.material = shell.material;
@@ -702,6 +805,8 @@ export function rebuildSprites(
             back.upAlbedo,
             back.upAtlas,
             true,
+            depthShade,
+            back.albedoPixels,
           );
           const backMesh = new THREE.Mesh(backShell.geometry, backShell.material);
           backMesh.userData.layerId = sprite.layerId;
@@ -721,6 +826,9 @@ export function rebuildSprites(
           'front',
           front.upAlbedo,
           front.upAtlas,
+          false,
+          depthShade,
+          front.albedoPixels,
         );
         entry.mesh.geometry = shell.geometry;
         entry.mesh.material = shell.material;
@@ -738,12 +846,19 @@ export function rebuildSprites(
             'back',
             back.upAlbedo,
             back.upAtlas,
+            false,
+            depthShade,
+            back.albedoPixels,
           );
           const backMesh = new THREE.Mesh(backShell.geometry, backShell.material);
           backMesh.userData.layerId = sprite.layerId;
           state.spriteRoot.add(backMesh);
           entry.back = backMesh;
         }
+      } else if (showDepthDebug) {
+        entry.mesh.geometry = buildFlat(sprite, atlas);
+        entry.mesh.material = makeFlatDepthMaterial(atlas, DEPTH_DEBUG_MAX * depthShade, options.displace);
+        entry.displaced = false;
       } else {
         entry.mesh.geometry = buildFlat(sprite, atlas);
         entry.mesh.material = makeFlatMaterial(atlas);
@@ -757,18 +872,26 @@ export function rebuildSprites(
       entry.debug = showDepthDebug;
     }
 
-    // Only the flat path uses a MeshBasicMaterial; the relief shells carry a ShaderMaterial
-    // with no `.color`.
+    // Only the flat art path uses a MeshBasicMaterial; depth/relief shells carry a ShaderMaterial.
+    // Keep uniforms live even when geometry is reused.
     const mat = entry.mesh.material as THREE.MeshBasicMaterial;
     if (mat instanceof THREE.MeshBasicMaterial) {
       if (mat.map !== atlas) mat.map = atlas;
       mat.transparent = false;
-      // In the depth view a flat card means the layer has no authored depth (no depth cell or
-      // maxDepth 0), so its height is zero: black over the albedo alpha silhouette.
-      mat.color.setRGB(showDepthDebug ? 0 : 1, showDepthDebug ? 0 : 1, showDepthDebug ? 0 : 1);
+      mat.color.setRGB(1, 1, 1);
       mat.alphaTest = 0.5;
       mat.opacity = 1;
+      mat.depthTest = false;
+      mat.depthWrite = false;
       mat.needsUpdate = true;
+    } else {
+      for (const m of [entry.mesh, entry.back]) {
+        const sm = m?.material as THREE.ShaderMaterial | undefined;
+        if (sm?.uniforms?.uDepthShade) sm.uniforms.uDepthShade.value = depthShade;
+        if (sm?.uniforms?.uShade && !sm.uniforms.uAtlasTexel) {
+          sm.uniforms.uShade.value = DEPTH_DEBUG_MAX * depthShade;
+        }
+      }
     }
 
     // Cell-space geometry plus a mesh placed at the sprite centre: the pivot already lives in
