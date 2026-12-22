@@ -372,6 +372,10 @@ button:disabled {
 
 /* ---- staged viewport HUD ---- */
 .stage-controls {
+  max-width: calc(100% - 24px);
+  overflow-x: auto;
+  scrollbar-width: thin;
+  white-space: nowrap;
   position: absolute;
   right: 12px;
   bottom: 12px;

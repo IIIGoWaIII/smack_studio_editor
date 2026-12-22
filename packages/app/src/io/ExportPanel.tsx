@@ -7,10 +7,11 @@
 // atlas input may be an `ImageBitmap` holder (`texture.source.data`); the pages are only
 // read once, lazily, on the first action.
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, ReactElement } from 'react';
 import {
   buildIndex,
+  parseWithLexemes,
   type Animation,
   type CharacterProject,
   type ContentMeasure,
@@ -53,6 +54,8 @@ export interface ExportPanelResult {
 }
 
 export interface ExportPanelProps {
+  edited?: boolean;
+  source?: { base?: string; projectText?: string };
   project: CharacterProject;
   index: TextureIndex;
   /** Page pixels in `atlasIndex` order; `three.Texture` instances are accepted. */
@@ -130,13 +133,8 @@ function applyBakedKeyframes(project: CharacterProject, baked: Map<number, Baked
     const anim = project.animations[i];
     const sprites = baked.get(i);
     if (!anim || !sprites) continue;
-    const record = anim as unknown as Record<string, unknown>;
-    record['bakedSpriteKeyframesDict_keys'] = sprites.map((s) => s.frame);
-    record['bakedSpriteKeyframesDict_values'] = sprites.map((s) => ({
-      uniqueId: s.name,
-      x: s.x,
-      y: s.y,
-    }));
+    anim.bakedSpriteKeyframesDict_keys = sprites.map(s => s.frame);
+    anim.bakedSpriteKeyframesDict_values = sprites.map(s => ({ uniqueId: s.name, x: s.x, y: s.y }));
   }
 }
 
@@ -168,6 +166,14 @@ export function ExportPanel(props: ExportPanelProps): ReactElement {
     setResult(null);
   };
 
+  const generation = useRef(0);
+  useEffect(() => {
+    pagesRef.current = null;
+    resetBake();
+    setStatus('Ready.');
+    return () => { generation.current++; };
+  }, [project, atlases, index]);
+
   const changeCellSize = (size: CellSize): void => {
     if (size === cellSize) return;
     setCellSize(size);
@@ -175,21 +181,25 @@ export function ExportPanel(props: ExportPanelProps): ReactElement {
     setStatus(`Canvas size set to ${size}. Re-bake to emit ${size} px cells.`);
   };
 
-  const bakeAll = async (): Promise<void> => {
+  const bakeAll = async () => {
     if (busy) return;
     setBusy(true);
     setResult(null);
     bakedRef.current = new Map();
     bakedSizeRef.current = cellSize;
-    const pagePixels = pages();
+    const version = generation.current;
+    const pending = new Map<number, BakedSprite[]>();
+    setBakedCount(0);
     let frames = 0;
     const warnings: string[] = [];
     try {
+      const pagePixels = pages();
       for (let i = 0; i < project.animations.length; i++) {
         const anim = project.animations[i];
         if (!anim) continue;
         setStatus(`Baking ${i + 1}/${project.animations.length}: ${anim.name}…`);
         await nextTick();
+        if (generation.current !== version) return;
         const baked = bakeAnimation(project, index, pagePixels, anim, {
           cellSize,
           kind: 'albedo',
@@ -197,13 +207,18 @@ export function ExportPanel(props: ExportPanelProps): ReactElement {
           drawFrame,
           measure,
         });
-        bakedRef.current.set(i, baked.sprites);
+        if (!baked.sprites.length && anim.bakedSpriteKeyframesDict_keys?.length) {
+          throw new Error('Empty replacement for ' + anim.name + '. Original bake retained.');
+        }
+        pending.set(i, baked.sprites);
         frames += baked.sprites.length;
         warnings.push(...baked.warnings);
       }
+      bakedRef.current = pending;
       setBakedCount(frames);
       const suffix = warnings.length > 0 ? ` (${warnings.length} warning(s))` : '';
       setStatus(`Baked ${frames} frame(s) across ${project.animations.length} animation(s)${suffix}.`);
+      return true;
     } catch (error) {
       setStatus(`Bake failed: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
@@ -213,7 +228,12 @@ export function ExportPanel(props: ExportPanelProps): ReactElement {
 
   const exportFolder = async (): Promise<void> => {
     if (busy) return;
+    const startGeneration = generation.current;
+    if (needsBake && !(await bakeAll())) return;
+    if (generation.current !== startGeneration) return;
     setBusy(true);
+    setResult(null);
+    const version = generation.current;
     setStatus('Assembling character folder…');
     await nextTick();
     try {
@@ -258,14 +278,28 @@ export function ExportPanel(props: ExportPanelProps): ReactElement {
       const preview = previewSprite?.bitmap;
       const stockIcon = preview ? scalePixels(preview, 128, 128, 'box') : undefined;
 
+      const base = props.source?.base;
+      const manifest = base ? await fetch(base + '/assets.json') : undefined;
+      const names: string[] = manifest?.ok && manifest.headers.get('content-type')?.includes('json')
+        ? await manifest.json() : [];
+      if (base && !names.length) throw new Error('Missing asset list. Refresh the character library with npm run setup:characters.');
       const { files, report } = exportCharacterFolder({
+        doc: props.source?.projectText ? parseWithLexemes<CharacterProject>(props.source.projectText) : undefined,
         project: outProject,
         index: nextIndex,
         atlases: packed.pages,
-        hadJsonIndex,
+        hadJsonIndex: hadJsonIndex ?? names.includes('texturesData.txt'),
         preview: preview ?? createImage(256, 256),
         stockIcon: stockIcon ?? createImage(128, 128),
       });
+      for (const name of names) {
+        const parts = name.split('/');
+        if (!['CustomSounds', 'Projectiles', 'Spritesheets'].includes(parts[0]!)) continue;
+        if (parts.some(part => !part || part === '.' || part === '..' || part.includes('\\'))) throw new Error('Invalid asset name');
+        const response = await fetch(base + '/' + parts.map(encodeURIComponent).join('/'));
+        if (!response.ok || response.headers.get('content-type')?.includes('text/html')) throw new Error('Missing asset ' + name);
+        files.set(name, new Uint8Array(await response.arrayBuffer()));
+      }
       for (const warning of extracted.warnings) report.warnings.push(warning);
 
       let frames = 0;
@@ -277,6 +311,7 @@ export function ExportPanel(props: ExportPanelProps): ReactElement {
         animations: project.animations.length,
         frames,
       };
+      if (generation.current !== version) return;
       setResult(exported);
       onExported?.(exported);
       setStatus(
@@ -290,12 +325,13 @@ export function ExportPanel(props: ExportPanelProps): ReactElement {
     }
   };
 
+  const needsBake = props.edited && !bakedCount && project.animations.some(a => a.bakedSpriteKeyframesDict_keys?.length);
   const download = async (): Promise<void> => {
     if (!result) return;
     setBusy(true);
     try {
       const mode = await writeFolderWithFilePicker(result.files, project.name || 'Character');
-      setStatus(mode === 'picker' ? 'Folder written.' : 'Files downloaded individually.');
+      setStatus(mode === 'picker' ? 'Folder written.' : 'ZIP downloaded.');
     } catch (error) {
       setStatus(`Write failed: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
@@ -335,6 +371,7 @@ export function ExportPanel(props: ExportPanelProps): ReactElement {
         Download folder
       </button>
 
+      {needsBake && <div style={NOTE}>Export will bake the edited character to refresh its battle sprites.</div>}
       <div style={NOTE}>{status}</div>
 
       {result && result.report.warnings.length > 0 ? (

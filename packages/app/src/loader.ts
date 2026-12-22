@@ -15,6 +15,8 @@ import {
 
 export interface LoadedCharacter {
   name: string;
+  base?: string;
+  projectText?: string;
   project: CharacterProject;
   index: TextureIndex;
   atlases: THREE.Texture[];
@@ -105,25 +107,33 @@ export async function loadCharacter(source: CharacterSource, name: string): Prom
   const index = await loadTextureIndex(base);
   const atlases = await loadAtlases(base, index.numAtlases);
   const heights = atlases.map((t) => (t.source.data as ImageBitmap).height);
-  return { name, project, index: toTopLeftOrigin(index, heights), atlases };
+  return { name, base, projectText, project, index: toTopLeftOrigin(index, heights), atlases };
 }
 
 async function loadAtlases(base: string, count: number): Promise<THREE.Texture[]> {
   const atlases: THREE.Texture[] = [];
-  for (let i = 0; i < Math.max(1, count); i++) {
-    const res = await fetchOrNull(`${base}/atlas${i}.png`);
-    if (!res) break;
-    const bitmap = await createImageBitmap(await res.blob());
-    const texture = new THREE.Texture(bitmap);
-    texture.flipY = false; // ImageBitmap uploads ignore UNPACK_FLIP_Y on some drivers; keep raw top-left and map UVs accordingly.
-    texture.magFilter = THREE.NearestFilter;
-    texture.minFilter = THREE.NearestFilter;
-    texture.colorSpace = THREE.NoColorSpace;
-    texture.needsUpdate = true;
-    atlases.push(texture);
+  try {
+    for (let i = 0; i < Math.max(1, count); i++) {
+      const res = await fetchOrNull(`${base}/atlas${i}.png`);
+      if (!res) throw new Error(`Missing atlas${i}.png at ${base}`);
+      const bitmap = await createImageBitmap(await res.blob());
+      const texture = new THREE.Texture(bitmap);
+      texture.flipY = false; // ImageBitmap uploads ignore UNPACK_FLIP_Y on some drivers; keep raw top-left and map UVs accordingly.
+      texture.magFilter = THREE.NearestFilter;
+      texture.minFilter = THREE.NearestFilter;
+      texture.colorSpace = THREE.NoColorSpace;
+      texture.needsUpdate = true;
+      atlases.push(texture);
+    }
+    if (!atlases.length) throw new Error(`no atlas png found at ${base}`);
+    return atlases;
+  } catch (error) {
+    for (const texture of atlases) {
+      texture.dispose();
+      (texture.source.data as ImageBitmap).close();
+    }
+    throw error;
   }
-  if (!atlases.length) throw new Error(`no atlas png found at ${base}`);
-  return atlases;
 }
 
 async function loadTextureIndex(base: string): Promise<TextureIndex> {

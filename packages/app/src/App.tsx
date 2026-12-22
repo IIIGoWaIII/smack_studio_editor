@@ -2,7 +2,6 @@
 import type { FrameDraw, FrameDrawOptions, Quat } from '@smack/core';
 import {
   BONE_BASIS,
-  animationDepthSpread,
   bindForBone,
   conjQuat,
   mulQuat,
@@ -136,6 +135,11 @@ function rigToWorldVec(v: Vec): Vec {
 
 /** Axis of the current gesture in rig space: world axes, or the bone's rest frame when local. */
 function resolveAxis(tx: Transform, axis: 'x' | 'y' | 'z'): Vec {
+  // Rotation shortcuts follow the viewport gizmo (Z up, Y into the screen).
+  if (tx.kind === 'rotate') {
+    const dir = axis === 'z' ? { x: 0, y: 1, z: 0 } : axis === 'y' ? { x: 0, y: 0, z: -1 } : { x: 1, y: 0, z: 0 };
+    return tx.orient === 'global' ? dir : vecNormalize(rotate(tx.frameWorld, dir));
+  }
   const base: Vec = axis === 'x' ? { x: 1, y: 0, z: 0 } : axis === 'y' ? { x: 0, y: 1, z: 0 } : { x: 0, y: 0, z: 1 };
   return tx.orient === 'global' ? base : vecNormalize(rotate(tx.frameWorld, base));
 }
@@ -165,27 +169,24 @@ export function App() {
   const [current, setCurrent] = useState(initialParams.get('char') ?? 'Ari');
   const [loaded, setLoaded] = useState<LoadedCharacter | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [paintRevision, setPaintRevision] = useState(0);
+  const [playing, setPlaying] = useState(false);
   const [tab, setTab] = useState<Tab>('dopesheet');
   const [mode, setMode] = useState<StageMode>('2d');
   const [restPose, setRestPose] = useState(false);
   const [showBones, setShowBones] = useState(initialParams.get('bones') === '1');
   const [showDepth, setShowDepth] = useState(false);
   const [pickedBone, setPickedBone] = useState<number | null>(null);
-  const [orientation, setOrientation] = useState<Orientation>('local');
+  const [orientation, setOrientation] = useState<Orientation>('global');
   const [pointerClient, setPointerClient] = useState({ x: 0, y: 0 });
   const stageApi = useRef<StageApi | null>(null);
   const stageEl = useRef<HTMLDivElement | null>(null);
   const [relief, setRelief] = useState(() => {
-    // `?relief=N` lets the tilted views be measured headlessly; the UI default stays 0 because the
-    // shipped captures show no puff. Used by tools/check-3d.mjs to score the relief grid.
     const m = typeof location !== 'undefined' ? /[?&]relief=([\d.]+)/.exec(location.search) : null;
     const n = Number(m?.[1]);
-    return Number.isFinite(n) ? n : 0;
+    return Number.isFinite(n) ? n : 1;
   });
-  // Depth parallax between layers in the tilted views. Only bone z moves a layer: the shipped
-  // in-app tooltip says `depthOffset` "only changes the ordering in which sprites are drawn", so a
-  // head with offset -96 no longer slides off the neck at a wide yaw. The slider scales the
-  // animation-normalised z spread (0 = one flat stack, 1 = the budget defined in sprites.ts).
+  // User-controlled multiplier for the authored joint depths.
   const [depth, setDepth] = useState(1);
   /** Hue rotation on the room's grid, like the shipped editor's CharacterEditorGridHueShift.
    *  Sampled from the shipped yaw-0 capture: its wall sits at hue 253 and its floor at 252, against our
@@ -235,11 +236,20 @@ export function App() {
   useEffect(() => {
     if (!source) return;
     let cancelled = false;
+    let active: LoadedCharacter | undefined;
+    function dispose(character: LoadedCharacter) {
+      for (const texture of character.atlases) {
+        texture.dispose();
+        (texture.source.data as ImageBitmap).close?.();
+      }
+    }
     setLoaded(null);
     setError(null);
     loadCharacter(source, current)
       .then((next) => {
-        if (cancelled) return;
+        if (cancelled) return dispose(next);
+        active = next;
+        setPaintRevision(0);
         setLoaded(next);
         const idle = next.project.animations.findIndex((a) => a.name === 'Idle');
         const wanted = initialAnim ? next.project.animations.findIndex((a) => a.name === initialAnim) : -1;
@@ -251,6 +261,7 @@ export function App() {
       });
     return () => {
       cancelled = true;
+      if (active) dispose(active);
     };
   }, [source, current, load]);
 
@@ -275,21 +286,34 @@ export function App() {
   const groupOpen = (name: string): boolean =>
     collapsedGroups[name] === undefined ? name === activeGroupName : !collapsedGroups[name];
 
-  const draw: FrameDraw | null = useMemo(() => {
-    if (!loaded) return null;
-    const anim = merged();
-    if (!anim) return null;
-    const measure = makeContentMeasure(loaded);
-    return drawFrame(loaded, anim, frame, { ...BASE_OPTIONS, restPose, measure });
-  }, [loaded, frame, restPose, merged, doc]);
-
-  // Constant depth scale for the tilted views: the animation's widest bone-z spread, not this
-  // frame's. Depends on the document, not the frame, so scrubbing cannot rescale the stack.
-  const depthSpread = useMemo(() => {
-    if (!loaded) return 0;
-    const anim = merged();
-    return anim ? animationDepthSpread(loaded.project, anim, { tween: BASE_OPTIONS.tween }) : 0;
-  }, [loaded, merged, doc, animIndex]);
+  const anim = useMemo(() => merged(), [merged, doc]);
+  const measure = useMemo(() => loaded ? makeContentMeasure(loaded) : undefined, [loaded, paintRevision]);
+  const draw: FrameDraw | null = useMemo(() => loaded && anim
+    ? drawFrame(loaded, anim, frame, { ...BASE_OPTIONS, restPose, measure })
+    : null, [loaded, anim, frame, restPose, measure]);
+  const output = useMemo(() => tab === 'export' ? useEditor.getState().exportProject() : null, [tab, doc, project]);
+  const dirty = useEditor(s => s.hasChanges()) || paintRevision > 0;
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+  useEffect(() => setPlaying(false), [animIndex, current, tab]);
+  useEffect(() => {
+    if (!playing) return;
+    const start = performance.now();
+    const initial = useEditor.getState().frame;
+    let request = 0;
+    const tick = (now: number) => {
+      const state = useEditor.getState();
+      const next = (initial + Math.floor(Math.max(0, now - start) * 60 / 1000)) % Math.max(1, state.doc?.numFrames ?? 1);
+      if (next !== state.frame) setFrame(next);
+      request = requestAnimationFrame(tick);
+    };
+    request = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(request);
+  }, [playing, setFrame]);
 
   const frameCount = doc?.numFrames ?? 1;
   const animName = animations[animIndex]?.name ?? '';
@@ -297,17 +321,20 @@ export function App() {
   const startTransform = useCallback(
     (kind: Kind) => {
       const ref = selection[0];
-      if (!ref || ref.boneIndex === undefined) return;
+      if (!ref || ref.boneIndex === undefined || playing) return;
       const api = stageApi.current;
       const rig = project?.animationRigs[0];
-      const bone = draw?.bones.find((b) => b.boneIndex === ref.boneIndex);
+      const pose = restPose && loaded && anim
+        ? drawFrame(loaded, anim, frame, { ...BASE_OPTIONS, restPose: false, measure })
+        : draw;
+      const bone = pose?.bones.find((b) => b.boneIndex === ref.boneIndex);
       const def = rig?.bones.find((b) => b.boneIndex === ref.boneIndex);
       if (!api || !rig || !bone || !def) return;
       // Everything the gesture needs is captured once: the rest frame, the parent world, and the
       // absolute pose at the first frame. The transform then re-derives the bone's pose from the
       // pointer instead of accumulating pixel steps.
       const bind = bindForBone(rig, ref.boneIndex);
-      const parent = draw?.bones.find((b) => b.boneIndex === def.parentIndex);
+      const parent = pose?.bones.find((b) => b.boneIndex === def.parentIndex);
       const parentWorldQuat = normalizeQuat(parent ? parent.worldQuat : IDENTITY);
       const parentWorldRig = parent ? { ...parent.world } : { ...ZERO_VEC };
       const bindQuat = toRenderQuat(bind.rotationQuat);
@@ -343,6 +370,8 @@ export function App() {
       const pivotRig = { x: bone.world.x, y: bone.world.y, z: bone.world.z };
       const pivotWorld = rigToWorld(pivotRig.x, pivotRig.y, pivotRig.z);
       const camera = api.cameraBasis();
+      setRestPose(false);
+      if (ref.frame !== frame) select([{ ...ref, frame }]);
       beginEdit();
       setTransform({
         kind,
@@ -389,7 +418,7 @@ export function App() {
         axisFlipped: false,
       });
     },
-    [selection, beginEdit, orientation, project, draw, merged, frame, setTransform],
+    [selection, beginEdit, orientation, project, draw, merged, frame, setTransform, playing, select, restPose, loaded, anim, measure],
   );
 
   // Cancel restores the snapshot beginEdit() pushed at the start of the gesture, so the pose
@@ -504,7 +533,7 @@ export function App() {
   const keyHandler = useRef<(e: KeyboardEvent) => void>(() => {});
   keyHandler.current = (e: KeyboardEvent) => {
     const t = e.target as HTMLElement | null;
-    if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA')) return;
+    if (t && ((t instanceof HTMLInputElement && !['range', 'checkbox'].includes(t.type)) || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA')) return;
     const k = e.key.toLowerCase();
     if (e.ctrlKey || e.metaKey) {
       if (k === 'z') {
@@ -691,6 +720,21 @@ export function App() {
         applyRotate(next, mulQuat(qTrack, next.startWorldQuat), 0);
         return;
       }
+      // When the axis lies in the screen plane, a circular gesture is undefined
+      // at the pivot. Drag across the axis to turn through a half revolution.
+      if (next.axis) {
+        const axis = resolveAxis(next, next.axis);
+        if (Math.abs(vecDot(axis, next.cameraForward)) < 0.35) {
+          const motion = (clientX - tx.pointerX) * vecDot(axis, next.cameraUp)
+            - (clientY - tx.pointerY) * vecDot(axis, next.cameraRight);
+          const accum = next.accumAngle + motion * DEG * (shift ? 0.1 : 1);
+          const snap = (shift ? 1 : 5) * DEG;
+          const theta = ctrl ? Math.round(accum / snap) * snap : accum;
+          applyRotate(next, mulQuat(axisQuat(axis, theta), next.startWorldQuat), theta / DEG,
+            { accumAngle: accum, anchored: true });
+          return;
+        }
+      }
       const curr = Math.atan2(clientY - pivot.y, clientX - pivot.x);
       if (!next.anchored) {
         // Starting on top of the pivot makes atan2 meaningless; wait until the cursor is clear.
@@ -788,7 +832,7 @@ export function App() {
     const pivot = local(tx.pivotClient);
     const pointer = local(pointerClient);
     let axisLine: { a: { x: number; y: number }; b: { x: number; y: number } } | null = null;
-    if (tx.kind === 'grab' && tx.axis) {
+    if ((tx.kind === 'grab' || tx.kind === 'rotate') && tx.axis) {
       const dir = resolveAxis(tx, tx.axis);
       const a = api.projectToClient(rigToWorld(tx.pivotRig.x, tx.pivotRig.y, tx.pivotRig.z));
       const b = api.projectToClient(
@@ -804,7 +848,7 @@ export function App() {
       <header className="topbar">
         <span className="wordmark">Smack Studio Editor</span>
         <span className="sep" />
-        <select value={current} onChange={(e) => setCurrent(e.target.value)} title="Character">
+        <select value={current} onChange={(e) => { if (!dirty || window.confirm("Discard this character's session edits'")) setCurrent(e.target.value); }} title="Character">
           {(source?.characters ?? []).map((c) => (
             <option key={c} value={c}>{c}</option>
           ))}
@@ -818,6 +862,7 @@ export function App() {
             </optgroup>
           ))}
         </select>
+        <button disabled={!anim} onClick={() => setPlaying(v => !v)}>{playing ? 'Pause' : 'Play'}</button>
         <span className="status">
           {animName}
           <span className="mono frame"> {String(frame).padStart(3, '0')}/{String(frameCount).padStart(3, '0')}</span>
@@ -887,9 +932,8 @@ export function App() {
             showDepthDebug={showDepth}
             relief={relief}
             depth={depth}
-            depthSpread={depthSpread}
             gridHue={gridHue}
-            selectedBone={pickedBone}
+            selectedBone={selection[0]?.boneIndex ?? pickedBone}
             onSelectBone={onPickBone}
             onCancelEdit={() => {
               if (!txRef.current) return false;
@@ -937,14 +981,12 @@ export function App() {
             </div>
             <div className="group">
               <span className="group-label">transform</span>
-              <div className="seg" title="Transform orientation. Global uses the rig axes; local uses the bone rest frame with +Y along the blade. Applies to grab and rotate; scale always uses the quad's own X/Y.">
+              <div className="seg" title="Transform orientation. Global rotation uses Z up and Y into the screen; local uses the bone rest frame with +Y along the blade. Applies to grab and rotate; scale always uses the quad's own X/Y.">
                 {(['global', 'local'] as const).map((s) => (
                   <button key={s} className={orientation === s ? 'on' : ''} onClick={() => setOrientation(s)}>{s}</button>
                 ))}
               </div>
-              {/* Relief only exists where the layers are displaced (2.5D and 3D). Showing it in 2D
-                  offered a control that provably did nothing. */}
-              {mode !== '2d' && (
+              {(mode !== '2d' || draw?.sprites.some(({ quat3d: q }) => Math.hypot(q.x, q.y) > 1e-4)) && (
                 <>
                   <label className="check" title="Depth parallax between layers in the tilted views (1 = the animation's bone-z spread, 0 = one flat stack). Wide values pull parts off each other at a large yaw.">
                     depth
@@ -959,7 +1001,7 @@ export function App() {
                     />
                     <span className="mono muted">{depth.toFixed(2)}</span>
                   </label>
-                  <label className="check" title="Relief strength: a multiplier on each layer's authored maxDepth range. 1 is the shipped physical scale; 2 (the default) doubles it.">
+                  <label className="check" title="Relief strength: a multiplier on each layer's authored maxDepth range. 1 uses the authored depth.">
                     relief
                     <input
                       type="range"
@@ -1018,10 +1060,10 @@ export function App() {
           {tab === 'dopesheet' && <Dopesheet />}
           {tab === 'curves' && <CurveEditor />}
           {tab === 'paint' && loaded && project && (
-            <PaintPanel project={project} index={loaded.index} atlases={loaded.atlases} />
+            <PaintPanel onPaint={() => { setPaintRevision(n => n + 1); setLoaded({ ...loaded }); }} project={project} index={loaded.index} atlases={loaded.atlases} />
           )}
-          {tab === 'export' && loaded && project && (
-            <ExportPanel project={project} index={loaded.index} atlases={loaded.atlases} />
+          {tab === 'export' && loaded && output && (
+            <ExportPanel edited={dirty} project={output} source={loaded} index={loaded.index} atlases={loaded.atlases} />
           )}
         </div>
       </section>

@@ -182,7 +182,8 @@ function formatNumber(value: number, path: string, lexemes: Map<string, string>)
       return lex;
     }
   }
-  return formatNumber17g(value);
+  const formatted = formatNumber17g(value);
+  return Number.isFinite(value) && !Object.is(Number(formatted), value) ? String(value) : formatted;
 }
 
 // Format number like C's %.17g with round-half-to-even, preserving -0.
@@ -486,7 +487,7 @@ function walk(value: unknown, report: SanitizeReport, seen: Set<object>): void {
 export function exportCharacter(project: CharacterProject, doc?: JsonDoc<CharacterProject>): string {
   if (doc) {
     // Update the doc value in place reference already done by caller; stringify with lexemes.
-    return stringify(doc);
+    return stringify({ ...doc, value: project });
   }
   // No lexeme doc: format fresh.
   const fake: JsonDoc<CharacterProject> = { value: project, rawText: '\n', numberLexemes: new Map() };

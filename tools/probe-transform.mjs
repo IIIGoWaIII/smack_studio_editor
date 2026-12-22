@@ -22,7 +22,7 @@ const chrome = spawn(
     '--hide-scrollbars',
     'about:blank',
   ],
-  { stdio: 'ignore' },
+  { stdio: 'ignore', windowsHide: true },
 );
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -129,6 +129,30 @@ const script = String.raw`(async () => {
   await wait(100);
   const bone = 1;
   await select(bone);
+
+  // The viewport is Z-up. Turning the hip through 90 degrees must move the
+  // rig into profile and activate its front/back surfaces even in 2D.
+  if (state().project.animationRigs[0].bones[0]?.name === 'hip') {
+    await select(0);
+    const stage = window.__stage;
+    const rect = stageEl.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    key('r'); key('z'); await wait(50);
+    move(x, y); move(x - 90, y); key('Enter');
+    await wait(150);
+    const layers = [...stage.sprites.values()];
+    const shell = layers.find(layer => layer.displaced && layer.back);
+    const normal = shell?.mesh.position.clone().set(0, 0, 1).applyQuaternion(shell.mesh.quaternion);
+    report.hipTurn = {
+      mode: stage.mode,
+      shells: layers.filter(layer => layer.displaced && layer.back).length,
+      normalX: normal?.x,
+      relief: shell?.mesh.material.uniforms.uRelief.value,
+      history: state().undoStack.length,
+    };
+    await resetAll();
+  }
 
   // G in the screen plane.
   let before = read(bone);
@@ -262,3 +286,8 @@ const out = await evalJs(script);
 console.log(JSON.stringify(out, null, 1));
 ws.close();
 chrome.kill();
+
+if (out?.error || (out?.hipTurn && !(out.hipTurn.shells > 0 &&
+    Math.abs(out.hipTurn.normalX) > 0.99 && out.hipTurn.relief > 0 && out.hipTurn.history === 1))) {
+  throw new Error('Hip turn regression: ' + JSON.stringify(out.hipTurn ?? out));
+}

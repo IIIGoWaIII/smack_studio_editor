@@ -28,6 +28,16 @@ for (const name of names) {
     continue;
   }
   await fs.mkdir(dst, { recursive: true });
+  const assets = [];
+  for (const dir of ['CustomSounds', 'Projectiles', 'Spritesheets']) {
+    if (!entries.some(e => e.isDirectory() && e.name === dir)) continue;
+    const source = path.join(src, dir);
+    await fs.cp(source, path.join(dst, dir), { recursive: true });
+    for (const item of await fs.readdir(source, { recursive: true, withFileTypes: true })) {
+      if (item.isFile()) assets.push(path.relative(src, path.join(item.parentPath, item.name)).split(path.sep).join('/'));
+    }
+  }
+  await fs.writeFile(path.join(dst, 'assets.json'), JSON.stringify([...assets, ...entries.filter(e => e.isFile()).map(e => e.name)]));
   let copied = 0;
   let bytes = 0;
   for (const entry of entries) {

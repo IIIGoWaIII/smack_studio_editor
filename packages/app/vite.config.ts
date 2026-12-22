@@ -57,6 +57,15 @@ function serveCharacterLibrary(): Plugin {
           return;
         }
         try {
+          if (path.basename(file) === 'assets.json') {
+            const dir = path.dirname(file);
+            const items = await fs.readdir(dir, { recursive: true, withFileTypes: true });
+            const names = items.filter(item => item.isFile()).map(item =>
+              path.relative(dir, path.join(item.parentPath, item.name)).split(path.sep).join('/'));
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify(names));
+            return;
+          }
           const data = await fs.readFile(file);
           res.setHeader(
             'Content-Type',

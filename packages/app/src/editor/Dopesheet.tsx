@@ -192,6 +192,7 @@ export function Dopesheet() {
     }
     const tl = track?.timelineId ?? 0;
     const ref: KeyRef = { timelineId: tl, boneIndex: h.boneIndex, frame: h.frame };
+    setFrame(h.frame);
     if (e.shiftKey) toggleSelect(ref);
     else if (!selection.some((r) => r.boneIndex === h.boneIndex && r.frame === h.frame)) select([ref]);
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -237,6 +238,7 @@ export function Dopesheet() {
     const rowIndex = Math.floor((y - RULER_H) / rowH);
     const row = rows[rowIndex];
     if (!row) return;
+    setFrame(frameForX(x));
     insertKey(row.boneIndex, Math.max(0, Math.min(numFrames - 1, frameForX(x))));
   };
 
@@ -248,6 +250,7 @@ export function Dopesheet() {
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={onPointerUp}
+          onPointerCancel={() => { setDrag(null); setScrubbing(false); setHover(null); }}
           onPointerLeave={() => setHover(null)}
           onDoubleClick={onDoubleClick}
         />

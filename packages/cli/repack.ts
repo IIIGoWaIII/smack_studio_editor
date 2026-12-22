@@ -65,6 +65,10 @@ async function main(): Promise<void> {
     preview: readIfExists(path.join(loaded.dir, 'preview.png')),
     stockIcon: readIfExists(path.join(loaded.dir, 'stockIcon.png')),
   });
+  for (const dir of ['CustomSounds', 'Projectiles', 'Spritesheets']) {
+    const source = path.join(loaded.dir, dir);
+    if (fs.existsSync(source)) fs.cpSync(source, path.join(outDir, dir), { recursive: true });
+  }
   writeFiles(outDir, files);
   console.log(`files         ${[...files.keys()].join(', ')}`);
   console.log(`wrote         ${path.resolve(outDir)}`);

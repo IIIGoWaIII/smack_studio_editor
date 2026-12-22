@@ -1,3 +1,4 @@
+import { zipSync, strToU8 } from 'fflate';
 // Writing a loadable character folder.
 //
 // Order is the contract (`docs/features/12-import-export-baking.md`): pixels first, then
@@ -277,6 +278,8 @@ interface WritableFileHandle {
 }
 
 interface DirectoryHandle {
+  getDirectoryHandle(name: string, options: { create: boolean }): Promise<DirectoryHandle>;
+  values(): AsyncIterable<unknown>;
   getFileHandle(name: string, options?: { create?: boolean }): Promise<WritableFileHandle>;
 }
 
@@ -288,7 +291,7 @@ interface DirectoryPickerGlobal {
  * Write a built folder to disk from the browser.
  *
  * Uses the File System Access API (`showDirectoryPicker`) when available, otherwise
- * falls back to one download per file with the map keys as names. Returns which path ran
+ * downloads a single ZIP preserving filenames and subdirectories. Returns which path ran
  * so the UI can tell the user what happened.
  */
 export async function writeFolderWithFilePicker(
@@ -297,9 +300,16 @@ export async function writeFolderWithFilePicker(
 ): Promise<'picker' | 'download'> {
   const picker = (globalThis as unknown as DirectoryPickerGlobal).showDirectoryPicker;
   if (typeof picker === 'function') {
-    const directory = await picker({ mode: 'readwrite' });
+    const directory = await picker.call(globalThis, { mode: 'readwrite' });
+    for await (const _entry of directory.values()) {
+      throw new Error('Choose an empty directory to avoid overwriting an existing character.');
+    }
     for (const [name, data] of files) {
-      const handle = await directory.getFileHandle(name, { create: true });
+      const parts = name.split('/');
+      const filename = parts.pop()!;
+      let parent = directory;
+      for (const part of parts) parent = await parent.getDirectoryHandle(part, { create: true });
+      const handle = await parent.getFileHandle(filename, { create: true });
       const writable = await handle.createWritable();
       await writable.write(typeof data === 'string' ? data : toBufferSource(data));
       await writable.close();
@@ -307,20 +317,15 @@ export async function writeFolderWithFilePicker(
     return 'picker';
   }
 
-  for (const [name, data] of files) {
-    const blob =
-      typeof data === 'string'
-        ? new Blob([data], { type: 'text/plain' })
-        : new Blob([toBufferSource(data)], { type: 'application/octet-stream' });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = `${folderName}-${name}`;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    URL.revokeObjectURL(url);
-  }
+  const entries = Object.fromEntries([...files].map(([name, data]) =>
+    [name, typeof data === 'string' ? strToU8(data) : data]));
+  const zip = zipSync(entries, { level: 0 });
+  const url = URL.createObjectURL(new Blob([toBufferSource(zip)], { type: 'application/zip' }));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = folderName + '.zip';
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
   return 'download';
 }
 

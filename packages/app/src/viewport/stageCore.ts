@@ -72,9 +72,7 @@ export interface StageState {
   /** Pale tapered blades for the bone overlay, rebuilt in the camera plane every frame. */
   boneBlades: THREE.Mesh;
   /** Head/tail of every bone in viewport world space, filled by rebuildBones. */
-  boneSegments: { head: THREE.Vector3; tail: THREE.Vector3; color: THREE.Color }[];
-  bonePick: THREE.Mesh[];
-  boneDirection: THREE.Group;
+  boneSegments: { boneIndex: number; head: THREE.Vector3; tail: THREE.Vector3; color: THREE.Color }[];
   raycaster: THREE.Raycaster;
   pointer: THREE.Vector2;
   size: { w: number; h: number };
@@ -94,7 +92,7 @@ export interface StageState {
    *  to 4 rig units, which reads as detached parts on a 9-unit character; the tilted views scale the
    *  spread so the character stays in one piece while still showing parallax. */
   depthScale: number;
-  /** Per-frame normalisation so every character's whole stack spans the same small depth budget. */
+  /** Fixed at one so camera probes and the skeleton use the authored depth. */
   depthAutoScale: number;
   /** Hue rotation applied to the room's grid colours, in degrees. */
   gridHue: number;
@@ -128,8 +126,8 @@ const CANVAS_UNITS = 26;
  *  the target or farther clip black. Fitted to the shipped front depth capture - the head and hair
  *  clip to their flat white, the torso keeps a dark gradient, and the legs stay readable instead of
  *  vanishing into solid black. */
-const DEPTH_DEBUG_NEAR = 1.1;
-const DEPTH_DEBUG_FAR = -0.4;
+const DEPTH_DEBUG_NEAR = 2.2;
+const DEPTH_DEBUG_FAR = -2.2;
 
 /**
  * Rig space vs viewport world.
@@ -626,9 +624,7 @@ export function createStage(host: HTMLDivElement): StageState {
   addAxis(new THREE.Vector3(0, 0, 1), 0x5b8dff);
   scene.add(axes);
 
-  const boneDirection = new THREE.Group();
-  boneRoot.add(boneDirection);
-  // One mesh holds every bone blade: light fill over a dark rim, drawn in the camera plane by
+  // One mesh holds every bone blade: tapered fill with round joints, drawn in the camera plane by
   // updateBoneBlades so it always faces the viewer like the shipped gizmo.
   const boneBlades = new THREE.Mesh(
     new THREE.BufferGeometry(),
@@ -889,8 +885,6 @@ export function createStage(host: HTMLDivElement): StageState {
     sprites: new Map(),
     boneBlades,
     boneSegments: [],
-    bonePick: [],
-    boneDirection,
     raycaster: new THREE.Raycaster(),
     pointer: new THREE.Vector2(),
     size: { w: 1, h: 1 },
@@ -914,8 +908,9 @@ export function createStage(host: HTMLDivElement): StageState {
       // Depth view is a view-space depth map: white near the camera, black far, clamped around the
       // orbit target (the character's centre plane). Every debug shell shares the same window.
       if (state.depthDebug) {
-        activeCam.updateMatrixWorld();
-        const targetView = state.orbit.target.clone().applyMatrix4(activeCam.matrixWorldInverse);
+        const surfaceCamera = state.mode === '2d' ? syncRigCamera(state) : activeCam;
+        surfaceCamera.updateMatrixWorld();
+        const targetView = state.orbit.target.clone().applyMatrix4(surfaceCamera.matrixWorldInverse);
         const targetDepth = -targetView.z;
         for (const e of state.sprites.values()) {
           for (const mesh of [e.mesh, e.back]) {
@@ -1033,6 +1028,7 @@ export function createStage(host: HTMLDivElement): StageState {
       renderer.setRenderTarget(pixelTarget);
       renderer.setClearColor(0x000000, 0);
       renderer.clear(true, true, true);
+      if ([...state.sprites.values()].some(e => e.back)) orderSpriteLayers(state, rigTargetCam);
       renderer.render(scene, rigTargetCam);
       spriteRoot.visible = false;
 
@@ -1071,10 +1067,6 @@ export function createStage(host: HTMLDivElement): StageState {
       state.sprites.clear();
       boneBlades.geometry.dispose();
       (boneBlades.material as THREE.Material).dispose();
-      for (const m of state.bonePick) {
-        m.geometry.dispose();
-        (m.material as THREE.Material).dispose();
-      }
       axes.traverse((o) => {
         const mesh = o as THREE.Mesh;
         if (mesh.geometry) mesh.geometry.dispose();
@@ -1268,7 +1260,7 @@ function updateBoneBlades(state: StageState, cam: THREE.Camera): void {
   const upAxis = new THREE.Vector3().setFromMatrixColumn(cam.matrixWorld, 1).normalize();
   const pos: number[] = [];
   const col: number[] = [];
-  const RIM = new THREE.Color(0x0b0f14);
+
 
   const quad = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, d: THREE.Vector3, colour: THREE.Color): void => {
     for (const v of [a, b, c, a, c, d]) {
@@ -1294,25 +1286,18 @@ function updateBoneBlades(state: StageState, cam: THREE.Camera): void {
   };
 
   for (const seg of state.boneSegments) {
-    // Dark rim first, then the pale blade inside it: the shipped gizmo is outlined like the art. The
-    // blade is about a third of the bone's length across at the head, tapers to a point, and runs a
-    // little past the bone's tip, which is how the shipped gizmo reads on long bones.
-    const tip = seg.tail.clone().sub(seg.head).multiplyScalar(1.12).add(seg.head);
-    // Widths fitted to the shipped gizmo at one pixel per art pixel: its blades cover 249 art px on
-    // this pose, so the fill is sized to land on that rather than guessed.
-    // Widths fitted to the shipped gizmo's coverage at one pixel per art pixel: 269 art px shipped on
-    // this pose, 238 ours at the previous width, so +13% of fill closes it.
-    bladeQuad(seg.head, tip, 0.33, 0.10, RIM);
-    bladeQuad(seg.head, tip, 0.24, 0.03, seg.color);
-    // Joint disc, a camera-facing square at the head.
-    const r = 0.165;
-    quad(
-      seg.head.clone().addScaledVector(right, -r).addScaledVector(upAxis, -r),
-      seg.head.clone().addScaledVector(right, r).addScaledVector(upAxis, -r),
-      seg.head.clone().addScaledVector(right, r).addScaledVector(upAxis, r),
-      seg.head.clone().addScaledVector(right, -r).addScaledVector(upAxis, r),
-      seg.color,
-    );
+    // A slim blade and a round joint keep the underlying pixel art visible.
+    bladeQuad(seg.head, seg.tail, 0.09, 0.008, seg.color);
+    const r = 0.095;
+    for (let i = 0; i < 12; i++) {
+      const point = (angle: number) => seg.head.clone()
+        .addScaledVector(right, Math.cos(angle) * r)
+        .addScaledVector(upAxis, Math.sin(angle) * r);
+      for (const v of [seg.head, point(i * Math.PI / 6), point((i + 1) * Math.PI / 6)]) {
+        pos.push(v.x, v.y, v.z);
+        col.push(seg.color.r, seg.color.g, seg.color.b);
+      }
+    }
   }
 
   blade.geometry.dispose();

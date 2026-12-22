@@ -502,7 +502,10 @@ export function setEasing(doc: AnimationDoc, ref: KeyRef, easing: Easing): void 
 }
 
 export function setChannelValue(doc: AnimationDoc, ref: KeyRef, channel: Channel, value: number | { x: number; y: number; z: number; w: number }): void {
-  insertKey(doc, { ...ref, channel }, value);
+  const track = findTrack(doc, ref.timelineId);
+  const bone = track?.kind === 'rig' && track.bones.find(b => b.boneIndex === ref.boneIndex);
+  const existing = bone && bone[channel].find(k => k.frame === ref.frame);
+  insertKey(doc, { ...ref, channel }, value, existing ? existing.easing : defaultEasing());
 }
 
 export function deleteKeys(doc: AnimationDoc, refs: KeyRef[]): void {
@@ -538,8 +541,11 @@ export function deleteKeys(doc: AnimationDoc, refs: KeyRef[]): void {
 }
 
 export function duplicateKeys(doc: AnimationDoc, refs: KeyRef[], offset: number): KeyRef[] {
+  if (!offset || refs.some(r => r.frame + offset < 0 || r.frame + offset >= doc.numFrames)) return [];
+  // Read overlapping sources before their destinations overwrite them.
+  const ordered = [...refs].sort((a,b) => Math.sign(offset) * (b.frame - a.frame));
   const created: KeyRef[] = [];
-  for (const ref of refs) {
+  for (const ref of ordered) {
     const track = findTrack(doc, ref.timelineId);
     if (!track) continue;
     const targetFrame = clampFrame(ref.frame + offset, doc.numFrames);
@@ -741,10 +747,29 @@ function fullTransform(bone: { boneIndex: number; parentIndex: number }, pose: {
 
 function collectRigFrames(track: RigTimelineTrack): number[] {
   const s = new Set<number>();
-  for (const m of track.frames) s.add(m.frame);
+  for (const [i, marker] of track.frames.entries()) {
+    s.add(marker.frame);
+    const prev = track.frames[i - 1];
+    // Other channels can be changed to linear inside a formerly rig-wide hold.
+    if (marker.tweenDisabled && prev) {
+      for (let f = prev.frame + 1; f < marker.frame; f++) s.add(f);
+    }
+  }
   for (const b of track.bones) {
     for (const ch of scalarChannels()) for (const k of getScalarArray(b, ch)) s.add(k.frame);
     for (const k of b.rotationQuat) s.add(k.frame);
+  }
+  // Snapshot interpolation is linear and has only one hold flag per rig.
+  // Materialize intermediate frames wherever a channel needs its own timing.
+  for (const bone of track.bones) {
+    for (const channel of [...scalarChannels(), 'rotationQuat'] as const) {
+      const keys = bone[channel];
+      for (let i = 1; i < keys.length; i++) {
+        const end = keys[i]!;
+        if (isLinearEasing(end.easing)) continue;
+        for (let f = keys[i-1]!.frame + 1; f < end.frame; f++) s.add(f);
+      }
+    }
   }
   const arr = [...s];
   arr.sort((a, b) => a - b);
@@ -863,7 +888,8 @@ function collapseInterpolatedFrames(keys: number[], timelineIds: number[], value
         mid.overrideCanvasOffsetZ === next.overrideCanvasOffsetZ &&
         !!mid.tweenDisabled === !!prev.tweenDisabled &&
         !!mid.tweenDisabled === !!next.tweenDisabled;
-      if (!canvasSame) continue;
+      if (!canvasSame || mid.tweenDisabled ||
+          JSON.stringify(a.layerFrameDatas) !== JSON.stringify(b.layerFrameDatas)) continue;
       const byIndex = new Map(c.boneTransformList.map((x) => [x.boneIndex, x]));
       const same = b.boneTransformList.every((bone) => {
         const p = a.boneTransformList.find((x) => x.boneIndex === bone.boneIndex);

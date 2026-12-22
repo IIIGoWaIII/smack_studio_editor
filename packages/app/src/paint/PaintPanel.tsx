@@ -9,15 +9,34 @@ type Tool = 'brush' | 'erase' | 'fill' | 'eyedropper';
 export interface PaintPanelProps {
   project: CharacterProject;
   index: TextureIndex;
+  onPaint(): void;
   atlases: readonly THREE.Texture[];
 }
 
 const VIEW = 384;
 
-/** Per-layer pixel painting. Depth mode authors the `_depth_` cell (front/back), albedo mode
- *  authors the drawn cell. Edits are session buffers with their own undo; the exporter takes
- *  them once the atlas writer is wired. */
-export function PaintPanel({ project, index, atlases }: PaintPanelProps) {
+export function PaintPanel({ project, index, atlases, onPaint }: PaintPanelProps) {
+  function commit(dest = entry) {
+    const img = imageRef.current;
+    if (!img || !dest) return;
+    const texture = atlases[dest.atlasIndex];
+    if (!texture || dest.w !== img.width || dest.h !== img.height) {
+      window.alert('Cannot paint a missing or differently sized cell.');
+      return;
+    }
+    const source = texture.source.data as ImageBitmap | HTMLCanvasElement;
+    const page = source instanceof HTMLCanvasElement ? source : document.createElement('canvas');
+    if (!(source instanceof HTMLCanvasElement)) {
+      page.width = source.width;
+      page.height = source.height;
+      page.getContext('2d')!.drawImage(source, 0, 0);
+      texture.image = page;
+      source.close();
+    }
+    page.getContext('2d')!.putImageData(img, dest.x, dest.y);
+    texture.needsUpdate = true;
+    onPaint();
+  }
   const layers = project.animationRigs[0]?.animationRigLayers ?? [];
   const [layerId, setLayerId] = useState(layers[0]?.uniqueId ?? '');
   const [config, setConfig] = useState(0);
@@ -46,6 +65,8 @@ export function PaintPanel({ project, index, atlases }: PaintPanelProps) {
   const [dirty, setDirty] = useState(0);
 
   useEffect(() => {
+    paintingRef.current = false;
+    undoRef.current = [];
     if (!entry) {
       imageRef.current = null;
       setDirty((n) => n + 1);
@@ -73,8 +94,7 @@ export function PaintPanel({ project, index, atlases }: PaintPanelProps) {
     canvas.width = img.width;
     canvas.height = img.height;
     ctx.putImageData(img, 0, 0);
-    const prev = ctx.getImageData(0, 0, 1, 1);
-    void prev;
+
   }, [dirty, entry]);
 
   const snapshot = () => {
@@ -151,6 +171,7 @@ export function PaintPanel({ project, index, atlases }: PaintPanelProps) {
           img.data[i + 3] = 255;
         }
       }
+      commit();
       setDirty((n) => n + 1);
       return;
     }
@@ -166,6 +187,7 @@ export function PaintPanel({ project, index, atlases }: PaintPanelProps) {
   };
 
   const onUp = () => {
+    if (paintingRef.current) commit();
     paintingRef.current = false;
   };
 
@@ -173,6 +195,7 @@ export function PaintPanel({ project, index, atlases }: PaintPanelProps) {
     const prev = undoRef.current.pop();
     if (!prev) return;
     imageRef.current = prev;
+    commit();
     setDirty((n) => n + 1);
   };
 
@@ -180,10 +203,7 @@ export function PaintPanel({ project, index, atlases }: PaintPanelProps) {
     if (!layer || target !== 'depth') return;
     const other = index.byName.get(textureName(layer.uniqueId, Math.min(config, configs - 1), 'depth', side === 0 ? 1 : 0));
     if (!other) return;
-    // Session-level copy: mark the other side dirty by swapping the buffer in place when the
-    // user switches side after the copy. The write itself lands in the same buffer model.
-    setDirty((n) => n + 1);
-    void other;
+    commit(other);
   };
 
   const reset = () => {
@@ -196,6 +216,7 @@ export function PaintPanel({ project, index, atlases }: PaintPanelProps) {
       img.data[i + 2] = 0;
       img.data[i + 3] = target === 'depth' ? 255 : 0;
     }
+    commit();
     setDirty((n) => n + 1);
   };
 
@@ -238,7 +259,7 @@ export function PaintPanel({ project, index, atlases }: PaintPanelProps) {
               style={{ width: VIEW, height: VIEW, imageRendering: 'pixelated', cursor: 'crosshair' }}
               onPointerDown={onDown}
               onPointerMove={onMove}
-              onPointerUp={onUp}
+              onPointerUp={onUp} onLostPointerCapture={onUp}
             />
           ) : (
             <div className="muted">no {target} texture for this layer/config/side</div>
@@ -256,8 +277,7 @@ export function PaintPanel({ project, index, atlases }: PaintPanelProps) {
             <label>colour <input type="color" value={color} onChange={(e) => setColor(e.target.value)} /></label>
           )}
           <p className="muted small">
-            Depth lives on the `_depth_` cell; the exported character needs the atlas writer to
-            round-trip these pixels. Albedo edits write the drawn cell the same way.
+            Finished strokes update the atlas for preview and export.
           </p>
         </div>
       </div>

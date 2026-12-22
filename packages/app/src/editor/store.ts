@@ -41,7 +41,12 @@ export interface BoneRow {
   depth: number;
 }
 
+type Draft = Pick<EditorState, 'doc' | 'undoStack' | 'redoStack'>;
+
 export interface EditorState {
+  drafts: Record<number, Draft>;
+  exportProject(): CharacterProject | null;
+  hasChanges(): boolean;
   project: CharacterProject | null;
   index: TextureIndex | null;
   animIndex: number;
@@ -61,7 +66,7 @@ export interface EditorState {
   moveSelected(delta: number, policy?: CollisionPolicy): void;
   deleteSelected(): void;
   duplicateSelected(offset: number): void;
-  setSelectedEasing(easing: Easing): void;
+  setSelectedEasing(easing: Easing, only?: Channel): void;
   setSelectedValue(channel: Channel, value: number | { x: number; y: number; z: number; w: number }): void;
   /** Snapshot once before a live drag, then mutate without pushing undo per frame. */
   beginEdit(): void;
@@ -95,10 +100,25 @@ export const useEditor = create<EditorState>((set, get) => ({
   undoStack: [],
   redoStack: [],
 
+  drafts: {},
+  hasChanges() {
+    const { drafts, undoStack } = get();
+    return !!undoStack.length || Object.values(drafts).some(d => d.undoStack.length);
+  },
+  exportProject() {
+    const { project, drafts, animIndex, doc, undoStack } = get();
+    if (!project) return null;
+    const animations = project.animations.map((anim, i) => {
+      const draft = i === animIndex ? { doc, undoStack } : drafts[i];
+      return draft?.doc && draft.undoStack.length ? mergeToSnapshots(draft.doc, anim, project) : anim;
+    });
+    return { ...project, animations };
+  },
   load(project, index, animIndex = 0) {
     const i = Math.max(0, Math.min(animIndex, project.animations.length - 1));
     const anim = project.animations[i]!;
     set({
+      drafts: {},
       project,
       index,
       animIndex: i,
@@ -111,17 +131,19 @@ export const useEditor = create<EditorState>((set, get) => ({
   },
 
   setAnimation(animIndex) {
-    const { project } = get();
-    if (!project) return;
-    const anim = project.animations[animIndex];
-    if (!anim) return;
+    const state = get();
+    const { project, doc, undoStack, redoStack } = state;
+    const anim = project?.animations[animIndex];
+    if (!project || !anim || animIndex === state.animIndex) return;
+    const drafts = { ...state.drafts };
+    if (undoStack.length || redoStack.length) drafts[state.animIndex] = { doc, undoStack, redoStack };
+    const saved = drafts[animIndex];
+    delete drafts[animIndex];
     set({
-      animIndex,
-      frame: 0,
-      doc: buildAnimationDoc(anim, project.animationRigs[0]),
-      selection: [],
-      undoStack: [],
-      redoStack: [],
+      drafts, animIndex, frame: 0, selection: [],
+      doc: saved?.doc ?? buildAnimationDoc(anim, project.animationRigs[0]),
+      undoStack: saved?.undoStack ?? [],
+      redoStack: saved?.redoStack ?? [],
     });
   },
 
@@ -165,18 +187,12 @@ export const useEditor = create<EditorState>((set, get) => ({
 
   moveSelected(delta, policy = 'overwrite') {
     const { doc, selection } = get();
-    if (!doc || !delta) return;
-    const track = get().rigTrack();
-    if (!track) return;
+    if (!doc || !delta || !selection.length || selection.some(r => r.frame + delta < 0 || r.frame + delta >= doc.numFrames)) return;
     const before = snapshot(doc);
-    for (const ref of selection) {
-      const channels = ref.channel ? [ref.channel] : get().keysAt(ref.boneIndex!, ref.frame);
-      for (const channel of channels) {
-        moveKeys(doc, [{ timelineId: ref.timelineId, boneIndex: ref.boneIndex, frame: ref.frame, channel }], delta, policy);
-      }
-    }
+    moveKeys(doc, selection, delta, policy);
+    if (snapshot(doc) === before) return;
     const moved = selection.map((r) => ({ ...r, frame: r.frame + delta }));
-    set({ doc: { ...doc }, selection: moved, undoStack: [...get().undoStack, before], redoStack: [] });
+    set({ doc: { ...doc }, selection: moved, frame: moved[0]!.frame, undoStack: [...get().undoStack, before], redoStack: [] });
   },
 
   deleteSelected() {
@@ -196,29 +212,22 @@ export const useEditor = create<EditorState>((set, get) => ({
     const { doc, selection } = get();
     if (!doc || !selection.length || !offset) return;
     const before = snapshot(doc);
-    const created: KeyRef[] = [];
-    for (const ref of selection) {
-      const channels = ref.channel ? [ref.channel] : get().keysAt(ref.boneIndex!, ref.frame);
-      for (const channel of channels) {
-        created.push(
-          ...duplicateKeys(doc, [{ timelineId: ref.timelineId, boneIndex: ref.boneIndex, frame: ref.frame, channel }], offset),
-        );
-      }
-    }
-    set({ doc: { ...doc }, selection: created, undoStack: [...get().undoStack, before], redoStack: [] });
+    const created = duplicateKeys(doc, selection, offset);
+    if (!created.length) return;
+    set({ doc: { ...doc }, selection: created, frame: created[0]!.frame, undoStack: [...get().undoStack, before], redoStack: [] });
   },
 
-  setSelectedEasing(easing) {
+  setSelectedEasing(easing, only) {
     const { doc, selection } = get();
     if (!doc || !selection.length) return;
     const before = snapshot(doc);
     for (const ref of selection) {
       const channels = ref.channel ? [ref.channel] : get().keysAt(ref.boneIndex!, ref.frame);
       for (const channel of channels) {
-        setEasing(doc, { ...ref, channel }, easing);
+        if (!only || only === channel) setEasing(doc, { ...ref, channel }, easing);
       }
     }
-    set({ doc: { ...doc }, undoStack: [...get().undoStack, before], redoStack: [] });
+    if (snapshot(doc) !== before) set({ doc: { ...doc }, undoStack: [...get().undoStack, before], redoStack: [] });
   },
 
   setSelectedValue(channel, value) {

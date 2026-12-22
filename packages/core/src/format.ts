@@ -163,6 +163,8 @@ export interface Timeline {
 }
 
 export interface Animation {
+  bakedSpriteKeyframesDict_keys?: number[];
+  bakedSpriteKeyframesDict_values?: { uniqueId: string; x: number; y: number }[];
   uniqueId: string;
   name: string;
   numFrames: number;

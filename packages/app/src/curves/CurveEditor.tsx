@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef } from 'react';
-import { evaluateScalar, type Channel } from '@smack/core';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { evaluateScalar, type Channel, type Easing } from '@smack/core';
 import { useEditor, RIG_CHANNELS } from '../editor/store';
 
 const COLORS: Record<string, string> = {
@@ -21,7 +21,11 @@ export function CurveEditor() {
   const track = useEditor((s) => s.rigTrack());
   const doc = useEditor((s) => s.doc);
   const selection = useEditor((s) => s.selection);
-  const setSelectedEasing = useEditor((s) => s.setSelectedEasing);
+  const apply = useEditor((s) => s.setSelectedEasing);
+  const [channel, setChannel] = useState<Channel | ''>('');
+  const [speed, setSpeed] = useState(false);
+  const [handles, setHandles] = useState({ x1: 0.25, y1: 0, x2: 0.75, y2: 1 });
+  const setSelectedEasing = (easing: Easing) => apply(easing, channel || undefined);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const boneIndex = selection[0]?.boneIndex ?? track?.bones[0]?.boneIndex ?? 0;
@@ -64,10 +68,14 @@ export function CurveEditor() {
     }
 
     // normalise each channel over its own range
-    const series = SCALARS.map((channel) => {
+    const series = SCALARS.filter(c => !channel || c === channel).map((channel) => {
       const keys = bone[channel];
       const values: number[] = [];
       for (let f = 0; f < numFrames; f++) values.push(evaluateScalar(keys, f, 0));
+      if (speed) {
+        for (let f = values.length - 1; f > 0; f--) values[f] = values[f]! - values[f-1]!;
+        values[0] = 0;
+      }
       const min = Math.min(...values);
       const max = Math.max(...values);
       return { channel, keys, values, min, max };
@@ -101,14 +109,18 @@ export function CurveEditor() {
       ctx.lineTo(xFor(sel.frame), padY + h);
       ctx.stroke();
     }
-  }, [bone, numFrames, selection]);
+  }, [doc, bone, numFrames, selection, speed, channel]);
 
   if (!bone) return <div className="panel-body muted">no rig</div>;
 
   return (
     <div className="curves">
       <div className="ds-toolbar">
-        <strong>{`bone ${boneIndex}`}</strong>
+        <select aria-label="Curve channel" value={channel} onChange={e => setChannel(e.target.value as Channel | '')}>
+          <option value="">All channels</option>
+          {SCALARS.map(c => <option key={c}>{c}</option>)}
+        </select>
+        <button onClick={() => setSpeed(v => !v)}>{speed ? 'Velocity / frame' : 'Position'}</button>
         <span className="sep" />
         <button onClick={() => setSelectedEasing({ kind: 'linear' })} disabled={!selection.length}>linear</button>
         <button onClick={() => setSelectedEasing({ kind: 'step' })} disabled={!selection.length}>step</button>
@@ -117,7 +129,16 @@ export function CurveEditor() {
           ease in-out
         </button>
         <span className="sep" />
-        <span className="muted">{SCALARS.map((c) => c).join(' · ')}</span>
+        {(['x1', 'y1', 'x2', 'y2'] as const).map(key => (
+          <label key={key}>{key}
+            <input type="number" step={0.05} style={{width: 55}} value={handles[key]}
+              onChange={e => {
+                const n = e.target.valueAsNumber;
+                if (Number.isFinite(n)) setHandles({ ...handles, [key]: key.startsWith('x') ? Math.min(1, Math.max(0, n)) : n });
+              }} />
+          </label>
+        ))}
+        <button disabled={!selection.length} onClick={() => setSelectedEasing({kind: 'bezier', ...handles})}>Apply curve</button>
       </div>
       <canvas ref={canvasRef} className="curve-canvas" />
     </div>

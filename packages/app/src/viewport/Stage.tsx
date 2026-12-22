@@ -15,14 +15,10 @@ export interface StageProps {
   showBones?: boolean;
   showGrid?: boolean;
   showDepthDebug?: boolean;
-  /** Relief multiplier for the displaced shells (1 = the shipped physical scale from maxDepth, 2 =
-   *  twice that, which is the editor default). */
+  /** Multiplier on the authored per-pixel height. */
   relief?: number;
-  /** Display multiplier on the depth axis for the tilted views (1 = authored depthOffset/bone z). */
+  /** Multiplier on the joint positions along the depth axis. */
   depth?: number;
-  /** Animation-wide bone-z spread in rig units, the constant the tilted views scale the stack to.
-   *  Omitted falls back to this frame's spread. */
-  depthSpread?: number;
   /** Hue rotation for the room grid, in degrees (0 = the fitted teal). The shipped editor exposes the
    *  same shift as a setting, which is why its captures come in pink, purple and yellow variants. */
   gridHue?: number;
@@ -234,16 +230,14 @@ export function Stage(props: StageProps): ReactElement {
     // The depth spread is a display control, so it has to be applied before the meshes are placed.
     state.depthScale = props.depth ?? 1;
     rebuildSprites(state, props.draw, props.atlases, props.showDepthDebug ?? false, {
-      // 2D stays a flat, pixel-exact composite: the shipped editor's 2D mode has no depth.
-      // 2.5D and 3D draw the same layers as displaced front/back shells (features/02).
-      displace: props.mode !== '2d',
+      // Front projection still needs both surfaces when a posed rig turns away.
+      displace: props.mode !== '2d' || !!props.draw?.sprites.some(({ quat3d: q }) => Math.hypot(q.x, q.y) > 1e-4),
       index: props.index,
       relief: props.relief ?? 1,
-      depthSpread: props.depthSpread,
     });
     rebuildBones(state, props.draw, props.showBones ?? true, props.selectedBone ?? null);
     state.render();
-  }, [props.draw, props.atlases, props.showDepthDebug, props.showBones, props.selectedBone, props.mode, props.index, props.relief, props.depth, props.depthSpread]);
+  }, [props.draw, props.atlases, props.showDepthDebug, props.showBones, props.selectedBone, props.mode, props.index, props.relief, props.depth]);
 
   useEffect(() => {
     const state = stateRef.current;
